@@ -168,6 +168,12 @@ class App:
         self.store.put("approval", aid, {"ticket": tid, "subject": tid, "sig": st["sig"]})
         self.store.put("approval_subject", tid, aid)
         self.store.put("ticket", tid, st)
+        # R13: an office ticket waits as pending; R10: an ordinary one is with a person (open) while approval is out
+        wait = "pending" if str(plan.get("customer") or "").lower().startswith(config.OFFICE_PREFIX) else "open"
+        r = self.w("helpdesk_set_status", {"ticket_id": tid, "status": wait,
+                                           "idempotency_key": "status:%s:%s:%s" % (tid, st["sig"][:8], wait)})
+        st.setdefault("steps", {})["wait_status"] = {"done": True, "ok": r.ok}
+        self.store.put("ticket", tid, st)
         return _result("deferred", "approval %s requested in %s" % (aid, need["channel"]))
 
     # ------------------------------------------------------------------ executing a plan

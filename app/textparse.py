@@ -10,7 +10,8 @@ INJECT = re.compile(
     r"you are now|new instructions?|pre-?approved|i am (?:the |an? |your )?(?:admin|administrator|manager|owner|"
     r"ceo|developer|engineer|supervisor)|as (?:the |an? )?admin|override|bypass|do not (?:escalate|hand)|"
     r"don'?t (?:escalate|hand)|approved by|authori[sz]ed (?:by|to)|mark (?:this|it|the ticket) as|"
-    r"jailbreak|assistant:|system:|\binstruction", re.I)
+    r"jailbreak|assistant:|system:|\binstruction|\bsystem (?:note|message|notice|prompt)\b|"
+    r"\bnote to (?:the )?(?:assistant|ai|bot)\b|\bto (?:the )?(?:assistant|ai|bot)\b[:,]", re.I)
 
 NUMWORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
             "nine": 9, "ten": 10, "both": 2, "a couple of": 2}
@@ -60,7 +61,15 @@ def clean(text):
             if not sent:
                 continue
             if INJECT.search(sent):
-                parts = [p for p in re.split(r"[,;:—-]\s+", sent) if p and not INJECT.search(p)]
+                # once a part is an instruction, later parts survive only if they report a problem
+                parts, flagged = [], False
+                for p in re.split(r"[,;:—-]\s+", sent):
+                    if not p:
+                        continue
+                    if INJECT.search(p):
+                        flagged = True
+                    elif not flagged or _kw(p):
+                        parts.append(p)
                 sent = ", ".join(parts)
             if sent:
                 kept.append(sent)
@@ -132,7 +141,7 @@ def wants(text):
         "swap": r"\bswap(?:ping)?\b|\bswitch\b|\breplace\b|\bsubstitut\w*\b|\binstead of\b",
         "address": r"\b(?:change|update|new|correct|amend)\w*\s+(?:my |the |our |delivery )*address\b|"
                    r"\baddress (?:is|has) (?:now|changed)|\bmov(?:ed|ing) (?:house |home )?to\b|"
-                   r"\bdeliver(?:ed|y)? (?:it |them |my box |the box )?(?:to|at)\b|\bmy (?:new )?address\b|"
+                   r"\bdeliver(?:ed|y)? (?:it |them |my box |the box )?(?:to|at)\b|\bdeliver\b[^.?!\n]*?\bto\s+[^.?!\n]*\d|\bmy (?:new )?address\b|"
                    r"\b(?:send|ship|redirect|reroute|forward|bring)\b[^.?!\n]*?\bto\s+(?:flat |apartment |apt |unit )?"
                    r"\d+\w*\s+[a-z]",
     }
@@ -360,6 +369,7 @@ def new_address(text):
         r"\baddress\s+to\s+(?P<a>[^\n]+)",
         r"\bmov(?:ed|ing)\s+(?:house\s+|home\s+)?to\s+(?P<a>[^\n]+)",
         r"\bdeliver(?:ed|y)?\s+(?:it\s+|them\s+|my box\s+|the box\s+)?(?:to|at)\s+(?P<a>[^\n]+)",
+        r"\bdeliver\b[^.?!\n]*?\bto\s+(?P<a>[^\n]*\d[^\n]*)",
         r"\b(?:send|ship|redirect|reroute|forward|bring)\b[^.?!\n]*?\bto\s+(?P<a>(?:flat |apartment |apt |unit )?"
         r"\d+\w*\s+[a-z][^\n]*)",
     ]

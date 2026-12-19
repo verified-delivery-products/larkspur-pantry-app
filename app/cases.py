@@ -168,7 +168,7 @@ class Case:
                 not re.search(r"\bskip (?:the |my |this |next )", self.text, re.I):
             wants.pop("skip")
         if not wants and not probs:
-            if not self.text.strip():
+            if not self.text.strip() and not (t.text or "").strip():
                 plan["asks"].append("Could you tell us a little more about what you need help with?")
             else:
                 plan["handoffs"].append("request matches no rule")
