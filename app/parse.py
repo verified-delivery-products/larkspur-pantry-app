@@ -17,7 +17,7 @@ MISSING_RE = re.compile(
     r"left out|absent|never (?:arrived|came|got|received)|not arrive|forgot|short of|without (?:the|my)|no \w+ (?:in|was)|"
     r"\bno (?:\w+ ){1,3}?(?:in|from) (?:my|the|our) (?:box|order|delivery)|\bnone of\b|turn(?:ed)? up|show(?:ed)? up", re.I)
 SPOILED_RE = re.compile(
-    r"spoil|rotten|\brot\b|mou?ldy|gone (?:off|bad)|\boff\b|expired|smell|stale|sour|damaged|\bbad\b|curdled|slimy", re.I)
+    r"spoil(?!ed (?:by|us|me|rotten)\b|t (?:by|us|me)\b|ing (?:us|me)\b)|rotten|\brot\b|mou?ldy|gone (?:off|bad)|\boff\b|expired|smell|stale|sour|damaged|\bbad\b|curdled|slimy", re.I)
 WHOLE_BOX_RE = re.compile(
     r"box (?:never|did ?n[o']?t|did not|has ?n[o']?t|hasn't|has not|was ?n[o']?t|wasn't|was not|is ?n[o']?t) "
     r"(?:arrive|arrived|come|came|here|delivered|show)|"
@@ -35,11 +35,13 @@ NO_PHOTO_RE = re.compile(
 ACTION_RES = {
     "skip": re.compile(r"\bskip", re.I),
     "pause": re.compile(r"\bpaus|\bon hold\b|\bhold (?:my|the) (?:box|subscription|deliver)", re.I),
-    "cancel": re.compile(r"cancel|unsubscribe|stop (?:my|the) (?:subscription|box|deliver)|end my subscription", re.I),
+    "cancel": re.compile(r"\bcancel(?!l?ed\b)|\b(?:i|we)(?:'ve| have)? cancell?ed (?:my|our|the) (?:sub|box|order|plan)|unsubscribe|stop (?:my|the) (?:subscription|box|deliver)|end my subscription", re.I),
     "swap": re.compile(r"\bswap|\breplace|\bsubstitut|instead of|\bswitch (?:the|my|a) |"
                        r"\bchange (?:the|my|a|one)\b[\w\s-]{0,25}?\b(?:meal|dish|recipe)\b", re.I),
     "address": re.compile(r"address|\bmov(?:e|ed|ing) (?:house|to)\b|deliver(?:ed)? (?:it |them |the box )?to\b|"
-                          r"\bdeliver\w*\b[^.!?;]{0,60}?\bto\s+\d", re.I),
+                          r"\bdeliver\w*\b[^.!?;]{0,60}?\bto\s+\d|"
+                          r"\b(?:send|ship|post|bring|redirect)\b[^.!?;]{0,80}?\bto\s+\d|\bwe(?:'ve| have) moved\b|"
+                          r"\bmoved (?:house|home)\b", re.I),
 }
 
 _MONEY_RES = [
@@ -166,7 +168,8 @@ def extract_address(text):
             r"\bmov(?:e|ed|ing)\s+(?:house\s+)?to\s+(.+)",
             r"\bdeliver(?:ed)?\s+(?:it\s+|them\s+|the box\s+|my box\s+)?to\s+(.+)",
             r"\bdeliver\w*\b[^.!?;\n]{0,60}?\bto\s+(\d.+)",
-            r"\bsend\s+(?:it\s+|them\s+|the box\s+)?to\s+(.+)"]
+            r"\bsend\s+(?:it\s+|them\s+|the box\s+)?to\s+(.+)",
+            r"\b(?:send|ship|post|bring|redirect)\b[^.!?;\n]{0,80}?\bto\s+(\d.+)"]
     for p in pats:
         m = re.search(p, text, re.I | re.S)
         if m:

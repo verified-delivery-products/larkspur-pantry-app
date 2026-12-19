@@ -142,7 +142,8 @@ class App:
         def post():
             a = self.w.call("teamchat_post", {
                 "channel": self._channel_for(st),
-                "text": f"Ticket {tid} (order {ctx.get('order_id') or '?'}, customer {ctx.get('customer') or '?'}) "
+                "text": f"Ticket {tid} (order {ctx.get('order_id') or '?'}, "
+                        f"{'subscription ' + ctx['sub_id'] + ', ' if ctx.get('sub_id') else ''}customer {ctx.get('customer') or '?'}) "
                         f"needs a person: {reason}",
                 "idempotency_key": f"handoff:{tid}:r{st['round']}:{P.slug(reason)[:60]}"})
             if not a.ok:  # e.g. channel_unknown: still reply and record the hand-off
@@ -821,6 +822,12 @@ class App:
             if self.store.get("report", week):
                 return res("handled", f"packing report for {week} already filed")
             days = {}
+            known = dict(C.CUTOFFS)
+            k = self.w.call("kitchen_get_cutoffs", {})
+            if k.ok:
+                known.update({str(d).lower()[:3]: c for d, c in (pick(k.data, k.data, ["cutoffs"]) or {}).items()})
+            for dd in known:
+                days[dd] = {"pack": 0, "skip": 0, "pause": 0, "cancel": 0, "swap": 0}
             for sid, meta in self.store.get("subs_registry", "all", {}).items():
                 s = self.w.call("orders_get_subscription", {"subscription_id": sid})
                 if not s.ok:
@@ -841,13 +848,12 @@ class App:
                 else:
                     d["pack"] += 1
                 d["swap"] += sum(1 for e in ev if e["act"] == "swap" and e["week"] == week)
-            if days:
-                lines = [f"{day.upper()}: {d['pack']} boxes to pack; {d['skip']} skipped, {d['pause']} paused, "
-                         f"{d['cancel']} cancelled; {d['swap']} meal swaps" for day, d in sorted(days.items())]
-                summary = f"Packing report {week} (subscriptions the desk has handled). " + " | ".join(lines)
-            else:
-                summary = (f"Packing report {week}: the desk has recorded no subscriptions yet, so box counts "
-                           "per delivery day are not available.")
+            order = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            lines = [f"{day.upper()}: {d['pack']} boxes to pack; {d['skip']} skipped, {d['pause']} paused, "
+                     f"{d['cancel']} cancelled; {d['swap']} meal swaps"
+                     for day, d in sorted(days.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 9)]
+            summary = (f"Packing report {week} (boxes to pack per delivery day, after changes, skips, pauses, "
+                       f"cancels, swaps and addresses the desk has handled). " + " | ".join(lines))
             a = self.w.call("kitchen_file_packing_report", {"week": week, "summary": summary[:2000],
                                                             "idempotency_key": f"packing-report:{week}"})
             if not a.ok:

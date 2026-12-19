@@ -530,3 +530,52 @@ class TestIssue003(Base):
         self.assertEqual(self.w.effects_of("teamchat_request_approval")[0]["channel"], "#office-orders")
         self.hook("approval.decided", now="2026-12-15T10:00:00Z", approval_id="ap-1", subject="t1", decision="approved")
         self.assertEqual(self.w.effects_of("orders_update_address")[0]["address"], "4 Dock Road, Dublin 2")
+
+
+class TestGateRepair4(Base):
+    def setUp(self):
+        super().setUp()
+        self.w.orders["o1"]["delivered_at"] = "2026-12-15T12:00:00"    # a Tuesday box
+
+    def test_send_box_to_new_address_is_an_address_change(self):
+        self.send(self.ticket("t1", "We've moved! Please send Tuesday's box, order o1, to 22 Seafield Rd, "
+                                    "Clontarf, Dublin 3."))
+        self.assertEqual(self.w.effects_of("orders_update_address")[0]["address"],
+                         "22 Seafield Rd, Clontarf, Dublin 3")
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_late_send_to_address_is_noted_for_next_week(self):
+        self.send(self.ticket("t1", "Please send Tuesday's box, order o1, to 6 Harbour View, Dun Laoghaire instead."),
+                  now=LATE_NOW)
+        self.assertIn("following week", self.replies()[0]["text"])
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_cancelled_event_is_not_a_cancellation(self):
+        self.send(self.ticket("t1", "Our dinner party got cancelled so we've loads of food - please skip "
+                                    "this Tuesday's box, s1.", order=None, subscription_id="s1"))
+        self.assertEqual(len(self.w.effects_of("subscription_skip")), 1)
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_cancel_handoff_names_the_subscription(self):
+        self.send(self.ticket("t1", "Please cancel my subscription sub-307, we're moving abroad.", order=None))
+        post = self.w.effects_of("teamchat_post")[0]
+        self.assertIn("sub-307", post["text"])
+        self.assertEqual(self.w.effects_of("subscription_cancel"), [])
+
+    def test_spoiled_as_in_pampered_is_not_a_spoiled_claim(self):
+        self.send(self.ticket("t1", "We were spoiled by last week's box! But the fish pie was missing this week, "
+                                    "order o1, 12.50."))
+        self.assertEqual(self.w.effects_of("payments_issue_credit"), [])
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 1250)
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_packing_report_lists_every_delivery_day_even_with_no_records(self):
+        self.hook("schedule.packing_report", now="2026-12-21T09:00:00Z")
+        summary = self.w.effects_of("kitchen_file_packing_report")[0]["summary"]
+        for day in ("TUE", "THU", "SAT"):
+            self.assertIn(day, summary)
+
+    def test_loose_timestamp_keeps_time_of_day(self):
+        from app.timeutil import parse_now
+        self.assertEqual(parse_now("2026-12-23T10:30:00+0000").hour, 10)

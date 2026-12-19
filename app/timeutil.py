@@ -36,6 +36,27 @@ def get_tz(name):
         return _Dublin()
 
 
+def _loose_dt(s):
+    """Fallback for near-ISO stamps ("+0000" offsets, UTC/GMT suffixes, fractions): keep the time of day."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.,]\d+)?)?\s*"
+                 r"(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)?", s, re.I)
+    if not m:
+        return None
+    y, mo, d, h, mi, sec, off = m.groups()
+    try:
+        dt = datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(sec or 0))
+    except ValueError:
+        return None
+    if off:
+        if off.upper() in ("Z", "UTC", "GMT"):
+            return dt.replace(tzinfo=timezone.utc)
+        sign = -1 if off[0] == "-" else 1
+        digits = off[1:].replace(":", "")
+        delta = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4] or 0))
+        return dt.replace(tzinfo=timezone(sign * delta))
+    return dt
+
+
 def parse_dt(value, default_tz):
     """Parse an ISO-ish date/time; naive values are taken in `default_tz`. Returns aware datetime or None."""
     if value is None:
@@ -50,9 +71,8 @@ def parse_dt(value, default_tz):
     try:
         dt = datetime.fromisoformat(s2)
     except ValueError:
-        try:
-            dt = datetime.combine(date.fromisoformat(s2[:10]), time(0, 0))
-        except ValueError:
+        dt = _loose_dt(s)
+        if dt is None:
             return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=default_tz)
