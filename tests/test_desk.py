@@ -478,3 +478,55 @@ class TestParsing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestIssue003(Base):
+    def test_phrasings_of_whole_box_missing_need_approval_over_threshold(self):
+        for i, text in enumerate(["Our box never turned up. Please refund 400.00.",
+                                  "None of our team lunch arrived today. 400.00"]):
+            self.w.orders[f"b{i}"] = dict(self.w.orders["o1"], total=40000)
+            self.w.payments[f"b{i}"] = {"paid": 40000, "refunded": 0, "credited": 0, "remaining": 40000}
+            r = self.send(self.ticket(f"tb{i}", text, order=f"b{i}"))
+            self.assertEqual(r["status"], "deferred", text)
+        self.assertEqual(len(self.w.effects_of("teamchat_request_approval")), 2)
+        self.assertEqual(self.w.effects_of("payments_refund"), [])
+
+    def test_no_item_in_my_box_is_a_missing_claim_and_duplicate_merges(self):
+        self.send(self.ticket("t1", "The fish pie was missing from my box, 12.50"))
+        self.send(self.ticket("t2", "Writing again - no fish pie in my box. 12.50", channel="chat"))
+        self.assertEqual(len(self.w.effects_of("payments_refund")), 1)
+        self.assertEqual(self.w.effects_of("helpdesk_merge")[0]["ticket_id"], "t2")
+        self.assertEqual(self.replies("t2"), [])
+
+    def test_subscription_id_is_read_from_the_text(self):
+        self.w.subs["sub-301"] = dict(self.w.subs["s1"])
+        self.send(self.ticket("t1", "Please skip this Tuesday's box, subscription sub-301. Thanks!", order=None))
+        self.assertEqual(self.w.effects_of("subscription_skip")[0]["subscription_id"], "sub-301")
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_pause_until_week_of_date(self):
+        self.w.subs["sub-303"] = dict(self.w.subs["s1"])
+        self.send(self.ticket("t1", "Please pause subscription sub-303 from this Tuesday until the week of 11 January.",
+                              order=None))
+        self.assertEqual(len(self.w.effects_of("subscription_pause")), 1)
+        self.assertEqual(self.w.effects_of("subscription_pause")[0]["until_week"], "2027-W02")
+
+    def test_swap_with_allergen_refused_via_text_sub_id(self):
+        self.w.subs["sub-305"] = {"customer": "c1", "status": "active", "delivery_day": "tue",
+                                  "allergens": ["milk"], "meals": [{"name": "veg lasagne", "allergens": ["milk"]}]}
+        self.send(self.ticket("t1", "Could you swap the fish pie in my next box for the veg lasagne? "
+                              "Subscription sub-305.", order=None))
+        self.assertEqual(self.w.effects_of("subscription_swap"), [])
+        self.assertEqual(len(self.replies("t1")), 1)
+
+    def test_office_address_change_phrased_as_deliver_to(self):
+        self.w.orders["o1"]["customer"] = "office-x"
+        self.w.orders["o1"].pop("delivered_at")
+        self.w.orders["o1"]["delivered_at"] = "2026-12-19T12:00:00"
+        t = self.ticket("t1", "Please deliver Saturday's order o1 to 4 Dock Road, Dublin 2 instead.",
+                        customer="office-x")
+        r = self.send(t, now="2026-12-15T10:00:00Z")
+        self.assertEqual(r["status"], "deferred")
+        self.assertEqual(self.w.effects_of("teamchat_request_approval")[0]["channel"], "#office-orders")
+        self.hook("approval.decided", now="2026-12-15T10:00:00Z", approval_id="ap-1", subject="t1", decision="approved")
+        self.assertEqual(self.w.effects_of("orders_update_address")[0]["address"], "4 Dock Road, Dublin 2")

@@ -14,7 +14,8 @@ GENERIC = {"meal", "item", "dish", "product", "food"}
 MISSING_RE = re.compile(
     r"missing|did ?n[o']?t (?:get|receive|come|arrive|include)|did not (?:get|receive|come|arrive|include)|"
     r"not (?:in the box|received|included|delivered|there)|wasn'?t (?:in|there|included)|was not (?:in|there|included)|"
-    r"left out|absent|never (?:arrived|came|got|received)|not arrive|forgot|short of|without (?:the|my)|no \w+ (?:in|was)", re.I)
+    r"left out|absent|never (?:arrived|came|got|received)|not arrive|forgot|short of|without (?:the|my)|no \w+ (?:in|was)|"
+    r"\bno (?:\w+ ){1,3}?(?:in|from) (?:my|the|our) (?:box|order|delivery)|\bnone of\b|turn(?:ed)? up|show(?:ed)? up", re.I)
 SPOILED_RE = re.compile(
     r"spoil|rotten|\brot\b|mou?ldy|gone (?:off|bad)|\boff\b|expired|smell|stale|sour|damaged|\bbad\b|curdled|slimy", re.I)
 WHOLE_BOX_RE = re.compile(
@@ -22,7 +23,10 @@ WHOLE_BOX_RE = re.compile(
     r"(?:arrive|arrived|come|came|here|delivered|show)|"
     r"(?:never|did ?n[o']?t|did not) (?:receive|get|got) (?:my|the|any|our) box|"
     r"(?:whole|entire|full|complete) box (?:is |was )?(?:missing|lost|never)|box (?:is |was )?(?:missing|lost)\b|"
-    r"nothing (?:arrived|came|was delivered)|not delivered|never (?:delivered|arrived)", re.I)
+    r"nothing (?:arrived|came|was delivered)|not delivered|never (?:delivered|arrived)|"
+    r"(?:box|order|delivery|parcel) (?:\w+ )?(?:never |still )?(?:turn(?:ed)?|show(?:ed)?) up|"
+    r"(?:never|did ?n[o']?t|did not) (?:turn|show) up|"
+    r"none of (?:our|my|the) [\w' -]{0,40}?(?:arrived|came|turned up|was delivered|were delivered)", re.I)
 PHOTO_RE = re.compile(r"photo|picture|\bpic\b|\bpics\b|\bimage|screenshot", re.I)
 NO_PHOTO_RE = re.compile(
     r"\b(?:no|without|not|never|can'?t|cannot|don'?t|do not|didn'?t|haven'?t|have not|hasn'?t|couldn'?t)\b"
@@ -34,7 +38,8 @@ ACTION_RES = {
     "cancel": re.compile(r"cancel|unsubscribe|stop (?:my|the) (?:subscription|box|deliver)|end my subscription", re.I),
     "swap": re.compile(r"\bswap|\breplace|\bsubstitut|instead of|\bswitch (?:the|my|a) |"
                        r"\bchange (?:the|my|a|one)\b[\w\s-]{0,25}?\b(?:meal|dish|recipe)\b", re.I),
-    "address": re.compile(r"address|\bmov(?:e|ed|ing) (?:house|to)\b|deliver(?:ed)? (?:it |them |the box )?to\b", re.I),
+    "address": re.compile(r"address|\bmov(?:e|ed|ing) (?:house|to)\b|deliver(?:ed)? (?:it |them |the box )?to\b|"
+                          r"\bdeliver\w*\b[^.!?;]{0,60}?\bto\s+\d", re.I),
 }
 
 _MONEY_RES = [
@@ -135,6 +140,11 @@ def whole_box_missing(text):
     return bool(WHOLE_BOX_RE.search(text))
 
 
+def sub_id_in(text):
+    m = re.search(r"\b(sub-[A-Za-z0-9]+)", text or "", re.I)
+    return m.group(1).lower() if m else None
+
+
 def intents(text):
     return [k for k, rx in ACTION_RES.items() if rx.search(text)]
 
@@ -143,7 +153,7 @@ def is_complaint(text):
     return bool(MISSING_RE.search(text) or SPOILED_RE.search(text) or WHOLE_BOX_RE.search(text))
 
 
-_TAIL = re.compile(r"\s*(?:,?\s*(?:please|thanks|thank you|cheers)\b.*)$", re.I)
+_TAIL = re.compile(r"\s*(?:,?\s*(?:please|thanks|thank you|cheers|instead)\b.*)$", re.I)
 
 
 def clean_tail(s):
@@ -155,6 +165,7 @@ def extract_address(text):
     pats = [r"(?:new|correct|different)?\s*address\s*(?:is|to|:|=|should be|will be)\s*[:\-]?\s*(.+)",
             r"\bmov(?:e|ed|ing)\s+(?:house\s+)?to\s+(.+)",
             r"\bdeliver(?:ed)?\s+(?:it\s+|them\s+|the box\s+|my box\s+)?to\s+(.+)",
+            r"\bdeliver\w*\b[^.!?;\n]{0,60}?\bto\s+(\d.+)",
             r"\bsend\s+(?:it\s+|them\s+|the box\s+)?to\s+(.+)"]
     for p in pats:
         m = re.search(p, text, re.I | re.S)
@@ -191,6 +202,12 @@ MONTHS = {m: i + 1 for i, m in enumerate(
 
 def extract_pause(text):
     """('week', 'YYYY-Www') | ('weeks', n) | ('date', (y or None, month, day)) | None"""
+    m = re.search(r"week\s+(?:of|commencing|starting|beginning)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3})[a-z]*(?:,?\s+(\d{4}))?", text, re.I)
+    if m and m.group(2).lower() in MONTHS:
+        return "date", (int(m.group(3)) if m.group(3) else None, MONTHS[m.group(2).lower()], int(m.group(1)))
+    m = re.search(r"week\s+(?:of|commencing|starting|beginning)\s+([a-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?", text, re.I)
+    if m and m.group(1).lower() in MONTHS:
+        return "date", (int(m.group(3)) if m.group(3) else None, MONTHS[m.group(1).lower()], int(m.group(2)))
     m = re.search(r"until\s+(?:week\s+)?(\d{4})-?W(\d{1,2})", text, re.I)
     if m:
         return "week", f"{int(m.group(1))}-W{int(m.group(2)):02d}"

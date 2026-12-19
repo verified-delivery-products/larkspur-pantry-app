@@ -200,6 +200,8 @@ class App:
                                     or payload.get("attachments")),
                 "office": cust.startswith(C.OFFICE_PREFIX),
             }
+            if not ctx["sub_id"]:
+                ctx["sub_id"] = P.sub_id_in(text)
             h = hashlib.sha256(text.encode()).hexdigest()[:16]
             if st and st["hash"] == h:
                 if st["status"] == "asked":      # re-sent message: do not ask again
@@ -423,6 +425,10 @@ class App:
             return self._handoff(st, tid, "cannot tell which subscription this is about")
         sub = subrec = None
         day = pick(order_rec, order_data, ["delivery_day", "day"]) if order_rec else None
+        if order_rec and not day:
+            otz = get_tz(str(pick(order_rec, order_data, ["tz", "timezone"]) or C.TZ))
+            dv = parse_dt(pick(order_rec, order_data, ["delivered_at", "delivery_date"]), otz)
+            day = dv.astimezone(otz).strftime("%a").lower() if dv else None
         if sub_id:
             s = self.w.call("orders_get_subscription", {"subscription_id": str(sub_id)})
             if not s.ok:
