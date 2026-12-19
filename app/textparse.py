@@ -27,7 +27,8 @@ MISSING_RE = re.compile(
     r"\bwere not (?:in|there|included|delivered)\b|\bleft out\b|\bforgot(?:ten)?\b|\babsent\b|"
     r"\bnot delivered\b|\bnever (?:arrived|came)\b|\bno [\w ]{1,20} in (?:the|my|our) box\b", re.I)
 SPOILED_RE = re.compile(
-    r"\bspoil(?:ed|t)\b|\boff\b|\brotten\b|\bmou?ldy\b|\bwent bad\b|\bgone (?:bad|off)\b|\bbad\b|\bsour\b|"
+    r"\bspoil(?:ed|t)\b|\b(?:was|is|were|are|smell\w*|tast\w*|look\w*|seem\w*|felt|goes|go|turned|bit|slightly|"
+    r"totally|completely|all|very)\s+off\b|\boff\s*(?:[.!,;)]|$)|\brotten\b|\bmou?ldy\b|\bwent bad\b|\bgone (?:bad|off)\b|\bbad\b|\bsour\b|"
     r"\bsmell(?:s|ed|t|y)?\b|\bstale\b|\bexpired\b|\bpast (?:its|the|their) (?:date|use)\b|\bdamaged\b|"
     r"\bleak(?:ed|ing|y)?\b|\bcrushed\b|\bslimy\b|\bwilted\b|\binedible\b|\bnot fresh\b|\bgrey\b", re.I)
 SAFETY_RE = re.compile(r"\bill\b|\bsick\b|\ballerg\w*|\bvomit\w*|\bfood poisoning\b|\bpoison\w*|\bnausea\w*|"
@@ -131,7 +132,9 @@ def wants(text):
         "swap": r"\bswap(?:ping)?\b|\bswitch\b|\breplace\b|\bsubstitut\w*\b|\binstead of\b",
         "address": r"\b(?:change|update|new|correct|amend)\w*\s+(?:my |the |our |delivery )*address\b|"
                    r"\baddress (?:is|has) (?:now|changed)|\bmov(?:ed|ing) (?:house |home )?to\b|"
-                   r"\bdeliver(?:ed|y)? (?:it |them |my box |the box )?(?:to|at)\b|\bmy (?:new )?address\b",
+                   r"\bdeliver(?:ed|y)? (?:it |them |my box |the box )?(?:to|at)\b|\bmy (?:new )?address\b|"
+                   r"\b(?:send|ship|redirect|reroute|forward|bring)\b[^.?!\n]*?\bto\s+(?:flat |apartment |apt |unit )?"
+                   r"\d+\w*\s+[a-z]",
     }
     for k, p in pats.items():
         r = _clear(p, text)
@@ -158,7 +161,13 @@ def has_photo(text):
     return True
 
 
+_NOT_A_PROBLEM = re.compile(
+    r"\b(?:(?:i|we)(?:'ll|'m|'re)?|(?:i|we) (?:will|shall|am|are)|(?:will|would|going to|gonna|might|may) )\s*"
+    r"(?:be\s+)?(?:going to be\s+)?(?:be\s+)?missing\b|\bspoil(?:ed|t)\s+(?:by|for)\b", re.I)
+
+
 def _kw(part):
+    part = _NOT_A_PROBLEM.sub(" ", part)
     if MISSING_RE.search(part):
         return "missing"
     if SPOILED_RE.search(part):
@@ -190,6 +199,12 @@ def clauses(text):
             sent_clauses[-1][1] += " " + " ".join(pending)
         out.extend(tuple(c) for c in sent_clauses)
     return out
+
+
+def refers_back(clause):
+    """A clause that only points at the item of the clause before it ("it smelled off")."""
+    return bool(re.search(r"\b(?:it|they|them|this|that|these|those)\b", clause, re.I)) and \
+        not amounts(clause) and len(words(clause)) <= 8
 
 
 def _stem_eq(a, b):
@@ -345,6 +360,8 @@ def new_address(text):
         r"\baddress\s+to\s+(?P<a>[^\n]+)",
         r"\bmov(?:ed|ing)\s+(?:house\s+|home\s+)?to\s+(?P<a>[^\n]+)",
         r"\bdeliver(?:ed|y)?\s+(?:it\s+|them\s+|my box\s+|the box\s+)?(?:to|at)\s+(?P<a>[^\n]+)",
+        r"\b(?:send|ship|redirect|reroute|forward|bring)\b[^.?!\n]*?\bto\s+(?P<a>(?:flat |apartment |apt |unit )?"
+        r"\d+\w*\s+[a-z][^\n]*)",
     ]
     for p in pats:
         m = re.search(p, t, re.I)

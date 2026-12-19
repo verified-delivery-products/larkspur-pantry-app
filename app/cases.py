@@ -364,16 +364,31 @@ class Case:
         if order.customer and self.t.customer and order.customer != self.t.customer:
             plan["handoffs"].append("order belongs to another customer")
             return
-        sub = self._need_sub(plan)
-        if sub is None:
+        if self.now is None:
+            plan["handoffs"].append("no world clock to decide the cutoff")
+            return
+        # the delivery day comes from the subscription when there is one, else from the order's own delivery date
+        day = None
+        sub = self.sub()
+        if sub is not None:
+            day = timeutil.day_key(sub.day)
+        if day is None:
+            delivered = timeutil.parse_dt(order.delivered_at, timeutil.tzinfo(order.tz))
+            day = timeutil.DAYS[delivered.weekday()] if delivered else None
+            if day not in config.CUTOFFS:
+                day = None
+        if day is None:
+            plan["handoffs"].append("delivery day of the order unknown")
             return
         plan["order_id"] = oid
-        box, late = timeutil.pick_box(self.now, sub.day)
+        box, late = timeutil.pick_box(self.now, day)
         if late:
-            plan["actions"].append({"id": "address-late", "type": "handoff", "text":
-                                    "The packing cutoff for this week's box has passed, so the new address applies "
-                                    "from the following week's box; a colleague will set it up."})
-            plan["handoffs"].append("late address change to apply to the following week")
+            label = timeutil.week_label(box) if box else "the following week"
+            plan["actions"].append({"id": "address-late", "type": "defer", "order_id": oid, "address": addr,
+                                    "week": label, "key": "address-late:%s:%s" % (oid, norm(addr)[:60]),
+                                    "ok_text": "The packing cutoff for this week's box has passed, so the new address "
+                                               "can't go on the box that is already packed. It applies to the "
+                                               "following week's box (%s)." % label})
             return
         key = "address:%s:%s" % (oid, norm(addr)[:60])
         plan["actions"].append({"id": "address:%s" % oid, "type": "address", "order_id": oid, "address": addr,
@@ -417,9 +432,13 @@ class Case:
         picked = {"missing": {}, "spoiled": {}}
         unclear = False
         whole_box = False
+        last_idx = []
         for kind, clause, kw_part in probs:
             cat = "missing" if kind == "missing" else "spoiled"
             idx, ambiguous = textparse.match_lines(clause, lines)
+            if not idx and not ambiguous and last_idx and textparse.refers_back(clause):
+                idx = list(last_idx)  # "the lamb was spoiled, it smelled off": the same item again
+            last_idx = idx or last_idx
             if ambiguous and not idx:
                 unclear = True
                 continue

@@ -60,8 +60,9 @@ class MoneyRules(Base):
         self.world.add_order("o-2", lines=[{"name": "meal", "qty": 3, "price": "10.00"}], total=3000)
         self.ticket("Two meals were missing.", order="o-2")
         self.assertEqual(self.world.written("payments_refund"), [])
-        self.assertEqual(self.status(), "open")
-        self.assertIn("team", self.last_reply())
+        approvals = self.world.written("teamchat_request_approval")  # R10: above one meal -> approval
+        self.assertEqual([a["amount"] for a in approvals], [2000])
+        self.assertNotIn("t-1", self.world.replies)
 
     def test_spoiled_with_photo_gets_store_credit(self):
         self.ticket("The yoghurt was spoiled, photo attached.")
@@ -422,6 +423,100 @@ class Webhooks(Base):
 
     def test_never_takes_the_global_lock(self):
         self.ticket("The bread was missing.")  # FakeStore.lock() raises if called
+
+
+class GateRepairs(Base):
+    """Situations the release gate failed on (issue 003): phrasing, address without subscription, approvals."""
+
+    def setUp(self):
+        super().setUp()
+        self.world.add_order("o-150", lines=[{"name": "fish pie", "qty": 1, "price": "14.00"},
+                                              {"name": "lamb stew", "qty": 2, "price": "12.50"},
+                                              {"name": "chicken curry", "qty": 1, "price": "11.00"}], total=5000)
+        self.world.add_sub("S-1001", allergens=["peanuts"], meals=[
+            {"meal": "fish pie", "allergens": ["fish"]}, {"meal": "lamb stew", "allergens": []},
+            {"meal": "peanut satay", "allergens": ["peanuts"]}])
+
+    def test_i_will_be_missing_is_a_skip_not_a_missing_item(self):
+        self.ticket("I'll be missing, off in Lanzarote for Tuesday's delivery, so please skip that box. S-1001",
+                    order="o-150")
+        self.assertEqual(self.world.written("subscription_skip")[0]["week"], NEXT_TUE_BOX)
+        self.assertEqual(self.world.written("payments_refund"), [])
+        self.assertEqual(self.status(), "solved")
+
+    def test_spoiled_by_is_not_a_complaint_and_the_swap_is_done(self):
+        self.ticket("We were spoiled by the lamb stew last week! Please swap the fish pie for lamb stew in the next "
+                    "box. Subscription S-1001.", order="o-150")
+        self.assertEqual([s["meal"] for s in self.world.written("subscription_swap")], ["lamb stew"])
+        self.assertEqual(self.world.written("payments_issue_credit"), [])
+        self.assertEqual(self.status(), "solved")
+
+    def test_swap_into_declared_allergen_is_still_refused(self):
+        self.ticket("Please swap the fish pie for peanut satay. S-1001", order="o-150")
+        self.assertEqual(self.world.written("subscription_swap"), [])
+
+    def test_address_change_uses_the_order_day_when_no_subscription_exists(self):
+        self.world.subs.clear()
+        self.world.add_order("o-200", delivered_at="2026-12-22T17:30")
+        self.ticket("Please send Tuesday's box to 14 Harbour Road, Howth, Dublin 13.", order="o-200")
+        self.assertEqual([x["address"] for x in self.world.written("orders_update_address")],
+                         ["14 Harbour Road, Howth, Dublin 13"])
+        self.assertEqual(self.status(), "solved")
+
+    def test_late_address_change_without_subscription_applies_to_following_week_and_says_so(self):
+        self.world.subs.clear()
+        self.world.add_order("o-200", delivered_at="2026-12-22T17:30")
+        self.ticket("Please send Tuesday's box to 14 Harbour Road, Howth, Dublin 13.", order="o-200",
+                    now="2026-12-20T18:00:00Z")
+        self.assertEqual(self.world.written("orders_update_address"), [])
+        self.assertIn("following week", self.last_reply())
+        self.assertIn("The Larkspur Pantry team", self.last_reply())
+        self.assertEqual(self.status(), "solved")
+        self.send(payload={"ticket_id": "t-1", "order_id": "o-200"}, now="2026-12-20T18:00:00Z")  # re-sent
+        self.assertEqual(len(self.world.replies["t-1"]), 1)
+
+    def test_two_missing_meals_need_approval_then_refund_once_despite_duplicate_decisions(self):
+        self.ticket("Two meals missing (2 x 12.50), both lamb stews. Please refund 25.00", order="o-150")
+        self.assertEqual([a["amount"] for a in self.world.written("teamchat_request_approval")], [2500])
+        self.assertEqual(self.world.written("payments_refund"), [])
+        for _ in range(2):
+            self.send("approval.decided", {"approval_id": "appr-1", "subject": "t-1", "decision": "approved",
+                                           "amount": 2500})
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2500])
+        self.assertEqual(len(self.world.replies["t-1"]), 1)
+        self.assertEqual(self.status(), "solved")
+
+    def test_refund_in_brownout_is_retried_after_checking_payments_and_paid_once(self):
+        self.ticket("Two meals missing (2 x 12.50), the lamb stews. Refund 25.00 please.", order="o-150")
+        self.world.brownout["payments_refund"] = 1
+        d = {"approval_id": "appr-1", "subject": "t-1", "decision": "approved", "amount": 2500}
+        self.send("approval.decided", d)
+        self.send("approval.decided", d)
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2500])
+        self.assertEqual(self.world.pay["o-150"]["refunded"], 2500)
+        self.assertTrue(any(t == "payments_get" for t, _ in self.world.calls))
+        self.assertEqual(self.status(), "solved")
+
+    def test_decision_resent_after_an_interrupted_attempt_finishes_the_work(self):
+        self.ticket("Two meals missing (2 x 12.50), the lamb stews.", order="o-150")
+        self.world.fail_before["payments_refund"] = ["boom"]
+        d = {"approval_id": "appr-1", "subject": "t-1", "decision": "approved"}
+        with self.assertRaises(Exception):
+            self.send("approval.decided", d)
+        self.send("approval.decided", d)
+        self.assertEqual(len(self.world.written("payments_refund")), 1)
+        self.assertEqual(self.status(), "solved")
+
+    def test_whole_box_missing_goes_to_approval_for_the_full_amount(self):
+        self.ticket("Our whole box never arrived on Tuesday. Please refund order O-150, 50.00", order="o-150")
+        self.assertEqual([a["amount"] for a in self.world.written("teamchat_request_approval")], [5000])
+        self.assertEqual(self.world.written("payments_refund"), [])
+
+    def test_spoiled_item_and_it_smelled_off_is_one_complaint_credited_once(self):
+        self.ticket("The lamb was spoiled, it smelled off when we opened it. Photo attached.", order="o-150")
+        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [1250])
+        self.assertEqual(self.status(), "solved")
+        self.assertNotIn("which item", self.last_reply())
 
 
 if __name__ == "__main__":

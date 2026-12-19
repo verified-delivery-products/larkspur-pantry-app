@@ -17,8 +17,9 @@ REPORT_WINDOW_DAYS = 7
 
 # R10: without approval the desk may pay at most this many units (one item's meal price).
 AUTO_MAX_UNITS = 1
-# R10: channel for approvals of ordinary customers: nobody named one, so none is invented (None = hand to a person).
-DEFAULT_APPROVAL_CHANNEL = None
+# R10: channel for approvals of ordinary customers: nobody named one; the only team chat channel the client named
+# is used as the default (None would hand the ticket to a person instead).
+DEFAULT_APPROVAL_CHANNEL = "#office-orders"
 
 # R7: office customers need Tomás's approval in #office-orders
 OFFICE_PREFIX = "office-"

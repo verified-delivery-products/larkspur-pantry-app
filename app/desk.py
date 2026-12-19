@@ -209,6 +209,11 @@ class App:
         if typ == "handoff":
             steps[act["id"]] = {"done": True, "ok": False, "handoff": True}
             return
+        if typ == "defer":  # a change for the following week: kept on record, no change to this week's box
+            self.store.put("deferred", act["key"], {k: act.get(k) for k in ("order_id", "address", "week")})
+            steps[act["id"]] = {"done": True, "ok": True}
+            self.store.put("ticket", tid, st)
+            return
         tools = {
             "skip": ("subscription_skip", {"subscription_id": act.get("sub"), "week": act.get("week")}),
             "pause": ("subscription_pause", {"subscription_id": act.get("sub"), "until_week": act.get("week")}),
@@ -252,9 +257,21 @@ class App:
                     self.store.put("ticket", tid, st)
                     return
                 key = "%s:%s:%s:%d" % (kind, oid, "+".join(sorted(l["key"] for l in lines)), total)
-                r = self.w(tool, {"order_id": oid, "amount": int(total), "reason": act["reason"][:1900],
-                                  "idempotency_key": key})
-                if not r.ok:
+                r = None
+                for attempt in range(3):
+                    try:
+                        r = self.w(tool, {"order_id": oid, "amount": int(total), "reason": act["reason"][:1900],
+                                          "idempotency_key": key})
+                        break
+                    except worldio.Outage:
+                        if attempt == 2:
+                            raise
+                        # R12: before any retry, see whether the money already moved
+                        again = Payment(self.w("payments_get", {"order_id": oid}).response)
+                        now_amt = again.refunded if kind == "refund" else again.credited
+                        if now_amt >= step["pre"] + total:
+                            break
+                if r is not None and not r.ok:
                     step.update(done=True, ok=False, err=r.error)
                     self.store.put("ticket", tid, st)
                     return
@@ -299,9 +316,11 @@ class App:
             st = self.store.get("ticket", tid) or {}
             if st.get("approval_id") != aid or st.get("sig") != rec.get("sig"):
                 return _result("handled", "approval %s is not the current one for ticket %s: ignored" % (aid, tid))
-            if st.get("decision"):
+            if st.get("decision") and st.get("phase") == "done":
                 return _result("handled", "approval %s already processed (%s): no repeat" % (aid, st["decision"]))
-            st["decision"] = decision
+            if not st.get("decision"):
+                st["decision"] = decision
+            decision = st["decision"]  # a re-sent decision resumes work an outage cut short
             st["phase"] = "in_progress"
             st["plan"]["approval"] = None
             self.store.put("ticket", tid, st)

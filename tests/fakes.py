@@ -49,6 +49,7 @@ class FakeWorld:
         self.calls, self.writes, self.keys = [], [], {}
         self.fail_before = {}   # tool -> list of exception messages raised before applying
         self.fail_after = {}    # tool -> list of exception messages raised after applying
+        self.brownout = {}      # tool -> number of calls answered with a 503 envelope before it works again
         self.refuse = {}        # tool -> business error name
         self.merged = {}
         self.replies = {}
@@ -80,6 +81,9 @@ class FakeWorld:
         self.calls.append((tool, dict(args)))
         if self.fail_before.get(tool):
             raise RuntimeError(self.fail_before[tool].pop(0))
+        if self.brownout.get(tool):
+            self.brownout[tool] -= 1
+            return {"ok": False, "data": None, "error": "503 temporarily unavailable", "grade": None}
         if tool in self.refuse:
             return err(tool, self.refuse[tool])
         key = args.get("idempotency_key")
