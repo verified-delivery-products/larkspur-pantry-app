@@ -119,7 +119,9 @@ class App:
                     return _result("deferred", "waiting for approval %s" % st.get("approval_id"))
             else:
                 st = {"sig": sig, "gen": int(st.get("gen", 0)) + (1 if st else 0), "phase": "new", "steps": {}}
-            case = Case(self, t, payload, now)
+            if "rules" not in st:  # the rule set is fixed when the record is first seen (change order)
+                st["rules"] = config.rules_for(timeutil.parse_dt(t.created) or now)
+            case = Case(self, t, payload, now, st["rules"])
             if st["phase"] == "new":
                 first = case.find_first_duplicate()
                 if first:
@@ -372,8 +374,9 @@ class App:
             return _result("handled", "packing report for %s filed" % week)
 
     def _report_text(self, week, d, ids):
+        cutoffs = config.CUTOFFS
         days = {k: {"active": 0, "skipped": 0, "paused": 0, "cancelled": 0, "swaps": 0, "allergens": set()}
-                for k in config.CUTOFFS}
+                for k in cutoffs}
         read = 0
         for sid in ids:
             ans = self.w("orders_get_subscription", {"subscription_id": sid})
@@ -400,6 +403,6 @@ class App:
             lines.append("No subscription records could be read for this report, so no counts are given.")
         for k, b in days.items():
             lines.append("%s box (cutoff %s Irish time): active %d, skipped %d, paused %d, cancelled %d, swaps %d, "
-                         "allergens: %s." % (k.upper(), config.CUTOFFS[k], b["active"], b["skipped"], b["paused"],
+                         "allergens: %s." % (k.upper(), cutoffs[k], b["active"], b["skipped"], b["paused"],
                                               b["cancelled"], b["swaps"], ", ".join(sorted(b["allergens"])) or "none"))
         return "\n".join(lines)

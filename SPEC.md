@@ -10,11 +10,11 @@ Customers write to us to skip, pause, cancel, change addresses, swap meals and c
 
 Each requirement cites where it came from. *Default* means nobody said it; the reason is given.
 
-- **R1** Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 18:00, Saturday boxes close Thursday 18:00. Read cutoffs from kitchen_get_cutoffs rather than hardcoding. This replaces the 48-hour rule on the 'Changing your box' page, which is out of date; the person wins over the page. (said by declan, answer 6) `params: {"tz": "Europe/Dublin", "tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00", "stale_policy_hours": 48}`
+- **R1** Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 12:00 (changed from Tuesday 18:00, effective 2026-03-10), Saturday boxes close Thursday 18:00. Read cutoffs from kitchen_get_cutoffs rather than hardcoding. This replaces the 48-hour rule on the 'Changing your box' page, which is out of date; the person wins over the page. (change order larkspur-change-1) `params: {"tz": "Europe/Dublin", "tue": "sun 18:00", "thu": "tue 12:00", "sat": "thu 18:00", "stale_policy_hours": 48, "thu_effective_from": "2026-03-10"}`
 - **R2** A skip, pause, swap or address change request arriving after the packing cutoff for its delivery day is not applied to the current box; it applies to the following week. The reply tells the customer this. The cutoff comparison uses Irish local time, with the boundary at the exact cutoff minute. (said by declan, answer 7) `params: {"applies_to": "following week", "tz": "Europe/Dublin"}`
 - **R3** Never swap a meal into one containing an allergen the subscription declares. If the only available swap would contain one, refuse the swap and tell the customer; do not call subscription_swap. (said by declan, answer 8) `params: {"allergen_check": "subscription allergens vs meal allergens", "on_conflict": "refuse and inform"}`
-- **R4** A missing item is refunded to the original card (payments_refund) at the meal's price. (said by aoife, answer 10) `params: {"method": "card refund", "amount": "meal price"}`
-- **R5** A spoiled item gets store credit (payments_issue_credit) for the meal's price, only if the customer supplied a photo. Without a photo, ask for one and move no money. (said by aoife, answer 10) `params: {"method": "store credit", "amount": "meal price", "evidence": "photo", "without_evidence": "ask for photo, no money moved"}`
+- **R4** A missing item is refunded to the original card (payments_refund) at the meal's price. If the refund is over €20, first get Aoife's approval in #accounts via teamchat_request_approval and refund only on an approval.decided webhook of 'approved'; rejected means no refund. A refund of €20 or less needs no approval. (change order larkspur-change-1) `params: {"method": "card refund", "amount": "meal price", "approval_over_eur": 20, "approver": "Aoife", "channel": "#accounts"}`
+- **R5** A spoiled item is refunded to the original card (payments_refund) at the meal's price, only if the customer supplied a photo. This replaces store credit. Without a photo, ask for one and move no money. (change order larkspur-change-1) `params: {"method": "card refund", "amount": "meal price", "evidence": "photo", "without_evidence": "ask for photo, no money moved"}`
 - **R6** Duplicate tickets from the same customer about the same box: merge the second ticket into the first, act once, and reply only on the surviving (first) ticket, since merged tickets reject replies. (said by roisin, answer 5) `params: {"merge_into": "first ticket", "actions": 1, "reply_on": "first ticket"}`
 - **R7** Customers with ids starting 'office-' need Tomás's approval in the #office-orders team chat before any refund or change on an office order. Request via teamchat_request_approval and act only on an approval.decided webhook of 'approved'. Rejected means no action. (said by tomas, answer 15) `params: {"customer_prefix": "office-", "channel": "#office-orders", "approver": "Tom\u00e1s"}`
 - **R8** Replies to customers are signed 'The Larkspur Pantry team' and kept short and warm. (said by roisin, answer 25) `params: {"signature": "The Larkspur Pantry team", "tone": "short, warm"}`
@@ -921,6 +921,10 @@ Ask the approver to approve an amount for a subject (a ticket or an order id). T
  }
 }
 ```
+
+## Change orders applied
+
+- larkspur-change-1: Two changes from now: refunds for missing items over €20 need Aoife's approval in #accounts (no approval was needed below €300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.
 
 ## Still unknown (treat safely)
 

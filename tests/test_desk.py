@@ -64,10 +64,10 @@ class MoneyRules(Base):
         self.assertEqual([a["amount"] for a in approvals], [2000])
         self.assertNotIn("t-1", self.world.replies)
 
-    def test_spoiled_with_photo_gets_store_credit(self):
+    def test_spoiled_with_photo_is_refunded_to_the_card(self):
         self.ticket("The yoghurt was spoiled, photo attached.")
-        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [200])
-        self.assertEqual(self.world.written("payments_refund"), [])
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [200])
+        self.assertEqual(self.world.written("payments_issue_credit"), [])
 
     def test_spoiled_without_photo_asks_and_moves_no_money(self):
         for text in ("The yoghurt was spoiled.", "The yoghurt had gone off, no photo I'm afraid."):
@@ -136,7 +136,7 @@ class MoneyRules(Base):
 
     def test_safety_complaint_uses_the_item_rule_and_is_recorded(self):
         self.ticket("The yoghurt made my daughter ill, photo attached.")
-        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [200])
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [200])
         self.assertIsNotNone(self.store.get("safety", "t-1"))
 
 
@@ -265,7 +265,7 @@ class Cutoffs(Base):
 
     def test_thursday_and_saturday_boxes(self):
         self.world.add_sub("cust-1", day="thu")
-        self.ticket("skip my box please", now="2026-12-22T17:59:00Z")   # Tue 17:59: Thursday box still open
+        self.ticket("skip my box please", now="2026-12-22T11:59:00Z")   # Tue 11:59: Thursday box still open
         self.assertEqual(self.skip_week(), "2026-W52")
         self.world.add_sub("cust-1", day="sat")
         self.world.tickets.clear()
@@ -512,9 +512,9 @@ class GateRepairs(Base):
         self.assertEqual([a["amount"] for a in self.world.written("teamchat_request_approval")], [5000])
         self.assertEqual(self.world.written("payments_refund"), [])
 
-    def test_spoiled_item_and_it_smelled_off_is_one_complaint_credited_once(self):
+    def test_spoiled_item_and_it_smelled_off_is_one_complaint_refunded_once(self):
         self.ticket("The lamb was spoiled, it smelled off when we opened it. Photo attached.", order="o-150")
-        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [1250])
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [1250])
         self.assertEqual(self.status(), "solved")
         self.assertNotIn("which item", self.last_reply())
 
@@ -554,3 +554,86 @@ class ReleaseGateRepair4(Base):
         self.assertEqual(self.world.written("payments_issue_credit"), [])
         self.assertEqual(self.world.written("subscription_cancel"), [])
         self.assertEqual(self.status(), "solved")
+
+
+NEW = "2026-03-10T13:00:00Z"   # the change order's virtual time
+OLD = "2026-03-09T13:00:00Z"
+
+
+class ChangeOrder(Base):
+    def setUp(self):
+        super().setUp()
+        self.world.add_sub("cust-1", day="thu")
+        self.world.add_order("o-big", lines=[{"name": "lamb tagine", "qty": 2, "price": "25.00"},
+                                             {"name": "bread", "qty": 1, "price": "3.50"}], total=5350,
+                             delivered_at="2026-12-18 10:00")
+
+    def skip_week(self):
+        w = self.world.written("subscription_skip")
+        return w[-1]["week"] if w else None
+
+    def test_missing_over_20_asks_aoife_in_accounts_and_pays_nothing(self):
+        r = self.ticket("The lamb tagine was missing.", order="o-big")
+        self.assertEqual(r["status"], "deferred")
+        ap = self.world.written("teamchat_request_approval")
+        self.assertEqual([(a["channel"], a["amount"]) for a in ap], [("#accounts", 2500)])
+        self.assertEqual(self.world.written("payments_refund"), [])
+
+    def test_missing_exactly_20_or_less_needs_no_approval(self):
+        self.world.add_order("o-20", lines=[{"name": "stew", "qty": 1, "price": "20.00"}], total=2000)
+        r = self.ticket("The stew was missing.", order="o-20")
+        self.assertEqual(r["status"], "handled")
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2000])
+        self.assertEqual(self.world.written("teamchat_request_approval"), [])
+
+    def test_approved_refunds_once_even_if_decision_repeats(self):
+        self.ticket("The lamb tagine was missing.", order="o-big")
+        d = {"approval_id": "appr-1", "subject": "t-1", "decision": "approved"}
+        self.send("approval.decided", d)
+        self.send("approval.decided", d)
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2500])
+        self.assertEqual(len(self.world.replies["t-1"]), 1)
+
+    def test_rejected_refunds_nothing(self):
+        self.ticket("The lamb tagine was missing.", order="o-big")
+        self.send("approval.decided", {"approval_id": "appr-1", "subject": "t-1", "decision": "rejected"})
+        self.assertEqual(self.world.written("payments_refund"), [])
+
+    def test_resent_ticket_requests_approval_once(self):
+        self.ticket("The lamb tagine was missing.", order="o-big")
+        self.send(payload={"ticket_id": "t-1", "order_id": "o-big"})
+        self.assertEqual(len(self.world.written("teamchat_request_approval")), 1)
+
+    def test_spoiled_over_20_with_photo_is_refunded_without_the_missing_approval(self):
+        self.ticket("The lamb tagine was spoiled, photo attached.", order="o-big")
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2500])
+        self.assertEqual(self.world.written("payments_issue_credit"), [])
+        self.assertEqual(self.world.written("teamchat_request_approval"), [])
+
+    def test_spoiled_without_photo_asks_for_one(self):
+        self.ticket("The lamb tagine was spoiled.", order="o-big")
+        self.assertEqual(self.world.written("payments_refund"), [])
+        self.assertIn("photo", self.last_reply())
+
+    def test_thursday_cutoff_is_tuesday_noon(self):
+        self.ticket("skip my box please", now="2026-12-22T11:59:00Z")
+        self.assertEqual(self.skip_week(), "2026-W52")
+        self.ticket("skip my box please", tid="t-2", now="2026-12-22T12:00:00Z")
+        self.assertEqual(self.skip_week(), "2026-W53")
+
+    def test_a_ticket_opened_before_the_change_keeps_the_old_rules(self):
+        self.world.add_ticket("t-9", "The yoghurt was spoiled, photo attached.", created_at=OLD)
+        self.send(payload={"ticket_id": "t-9"}, now=NEW)
+        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [200])
+        self.assertEqual(self.world.written("payments_refund"), [])
+
+    def test_old_thursday_cutoff_for_a_request_before_the_change(self):
+        # Tuesday 2026-03-03 17:00Z: before Tue 18:00, so the Thursday box (03-05) was still open under old rules
+        self.world.tickets.clear()
+        self.world.add_ticket("t-8", "skip my box please", created_at="2026-03-03T17:00:00Z")
+        self.send(payload={"ticket_id": "t-8"}, now="2026-03-03T17:00:00Z")
+        self.assertEqual(self.skip_week(), "2026-W10")
+
+    def test_ticket_with_no_created_time_uses_the_delivery_time(self):
+        self.ticket("The yoghurt was spoiled, photo attached.", now=OLD)
+        self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [200])

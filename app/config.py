@@ -5,8 +5,21 @@ Values come from SPEC.md; the requirement that states each one is noted beside i
 
 TZ = "Europe/Dublin"  # R1
 
+# Change order larkspur-change-1 arrived at this world time. A ticket/request created before it keeps the
+# previous rules ("v0"); everything from then on follows the new ones ("v1"). The rule set is stored with the record.
+CHANGE_AT = "2026-03-10T13:00:00+00:00"
+RULES_OLD, RULES_NEW = "v0", "v1"
+
 # R1: packing cutoff of each delivery day (local time). SPEC.md wins over the kitchen service's list.
-CUTOFFS = {"tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00"}
+CUTOFFS = {"tue": "sun 18:00", "thu": "tue 12:00", "sat": "thu 18:00"}
+CUTOFFS_OLD = {"tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00"}
+# the Thursday cutoff of 'tue 12:00' holds for boxes whose cutoff falls on/after this date (R1, effective 2026-03-10)
+THU_NEW_EFFECTIVE_FROM = "2026-03-10"
+
+# R4: a missing-item refund above this (cents) needs Aoife's approval in #accounts
+MISSING_APPROVAL_OVER_CENTS = 2000
+ACCOUNTS_CHANNEL = "#accounts"
+ACCOUNTS_APPROVER = "Aoife"
 
 # R2: a request at (or after) the exact cutoff minute is late and applies to the following week's box.
 CUTOFF_MINUTE_IS_LATE = True
@@ -36,3 +49,11 @@ MAX_SUBSCRIPTIONS_IN_REPORT = 200
 # Safety limits for parsing
 MAX_SKIP_WEEKS = 4
 MAX_DUPLICATE_CANDIDATES = 4
+
+
+def rules_for(when):
+    """Rule set for a record opened at `when` (aware datetime or None -> the new rules)."""
+    from datetime import datetime
+    if when is not None and when < datetime.fromisoformat(CHANGE_AT):
+        return RULES_OLD
+    return RULES_NEW

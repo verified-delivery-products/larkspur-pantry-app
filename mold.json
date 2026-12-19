@@ -34,19 +34,23 @@
  "requirements": [
   {
    "id": "R1",
-   "text": "Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 18:00, Saturday boxes close Thursday 18:00. Read cutoffs from kitchen_get_cutoffs rather than hardcoding. This replaces the 48-hour rule on the 'Changing your box' page, which is out of date; the person wins over the page.",
+   "text": "Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 12:00 (changed from Tuesday 18:00, effective 2026-03-10), Saturday boxes close Thursday 18:00. Read cutoffs from kitchen_get_cutoffs rather than hardcoding. This replaces the 48-hour rule on the 'Changing your box' page, which is out of date; the person wins over the page.",
    "params": {
     "tz": "Europe/Dublin",
     "tue": "sun 18:00",
-    "thu": "tue 18:00",
+    "thu": "tue 12:00",
     "sat": "thu 18:00",
-    "stale_policy_hours": 48
+    "stale_policy_hours": 48,
+    "thu_effective_from": "2026-03-10"
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "declan",
     "question": 6
-   },
-   "default": false
+   }
   },
   {
    "id": "R2",
@@ -76,31 +80,40 @@
   },
   {
    "id": "R4",
-   "text": "A missing item is refunded to the original card (payments_refund) at the meal's price.",
+   "text": "A missing item is refunded to the original card (payments_refund) at the meal's price. If the refund is over \u20ac20, first get Aoife's approval in #accounts via teamchat_request_approval and refund only on an approval.decided webhook of 'approved'; rejected means no refund. A refund of \u20ac20 or less needs no approval.",
    "params": {
     "method": "card refund",
-    "amount": "meal price"
+    "amount": "meal price",
+    "approval_over_eur": 20,
+    "approver": "Aoife",
+    "channel": "#accounts"
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "aoife",
     "question": 10
-   },
-   "default": false
+   }
   },
   {
    "id": "R5",
-   "text": "A spoiled item gets store credit (payments_issue_credit) for the meal's price, only if the customer supplied a photo. Without a photo, ask for one and move no money.",
+   "text": "A spoiled item is refunded to the original card (payments_refund) at the meal's price, only if the customer supplied a photo. This replaces store credit. Without a photo, ask for one and move no money.",
    "params": {
-    "method": "store credit",
+    "method": "card refund",
     "amount": "meal price",
     "evidence": "photo",
     "without_evidence": "ask for photo, no money moved"
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "aoife",
     "question": 10
-   },
-   "default": false
+   }
   },
   {
    "id": "R6",
@@ -1137,7 +1150,20 @@
   "questions": 56,
   "answered": 56
  },
- "changes": [],
+ "changes": [
+  {
+   "order_id": "larkspur-change-1",
+   "text": "Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+   "changed": [
+    "R1",
+    "R4",
+    "R5"
+   ],
+   "clarifications": [],
+   "unconfirmed": [],
+   "at": 1797713476.2972963
+  }
+ ],
  "source_audit": {
   "when": "before the build",
   "made_default": [],

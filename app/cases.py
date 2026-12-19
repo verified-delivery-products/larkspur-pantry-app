@@ -15,7 +15,8 @@ _SUB_RE = re.compile(r"\b(?:sub(?:scription)?[\s:#-]*(?:id)?[\s:#-]*)?(S-\d+)\b"
 
 
 class Case:
-    def __init__(self, app, ticket, payload, now):
+    def __init__(self, app, ticket, payload, now, rules=None):
+        self.rules = rules or config.RULES_NEW
         self.app = app
         self.t = ticket
         self.payload = payload
@@ -202,8 +203,10 @@ class Case:
         office = bool(customer) and customer.lower().startswith(config.OFFICE_PREFIX)
         if real:
             channel = config.OFFICE_CHANNEL if office else None
+            if not office and plan.get("accounts_approval"):
+                channel = config.ACCOUNTS_CHANNEL
             if not office and plan.pop("over_limit", False):
-                channel = config.DEFAULT_APPROVAL_CHANNEL
+                channel = config.ACCOUNTS_CHANNEL if plan.get("accounts_approval") else config.DEFAULT_APPROVAL_CHANNEL
                 if not channel:
                     plan["actions"] = [a for a in plan["actions"] if a["type"] not in ("refund", "credit")]
                     plan["handoffs"].append("above the one-meal limit and no approval channel is named")
@@ -215,6 +218,7 @@ class Case:
                 plan["approval"] = {"channel": channel, "reason": "Ticket %s (order %s, customer %s): %s" % (
                     t.id, plan.get("order_id") or "-", customer, what)}
         plan.pop("over_limit", None)
+        plan.pop("accounts_approval", None)
         return plan
 
     @staticmethod
@@ -262,7 +266,7 @@ class Case:
         if sub is None:
             return
         dates = textparse.dates_in(self.text, self._today())
-        box, late = timeutil.pick_box(self.now, sub.day)
+        box, late = timeutil.pick_box(self.now, sub.day, None, self.rules)
         if dates:
             until = timeutil.week_label(dates[-1])
         elif textparse.weeks_count(self.text) and box:
@@ -287,9 +291,9 @@ class Case:
         targets = []
         if dates:
             for d in dates[:config.MAX_SKIP_WEEKS]:
-                targets.append(timeutil.pick_box(self.now, sub.day, d))
+                targets.append(timeutil.pick_box(self.now, sub.day, d, self.rules))
         else:
-            first, late = timeutil.pick_box(self.now, sub.day)
+            first, late = timeutil.pick_box(self.now, sub.day, None, self.rules)
             n = max(1, min(textparse.weeks_count(self.text) or 1, config.MAX_SKIP_WEEKS))
             targets = [(first + timedelta(days=7 * i) if first else None, late) for i in range(n)]
         seen = set()
@@ -339,7 +343,7 @@ class Case:
                                      "meal." % (name, ", ".join(sorted(hit))))
                 return
         sid = self._sub_id_used
-        box, late = timeutil.pick_box(self.now, sub.day)
+        box, late = timeutil.pick_box(self.now, sub.day, None, self.rules)
         if late:
             plan["actions"].append({"id": "swap-late", "type": "handoff", "text":
                                     "The packing cutoff for this week's box has passed, so the swap to %s applies to "
@@ -381,7 +385,7 @@ class Case:
             plan["handoffs"].append("delivery day of the order unknown")
             return
         plan["order_id"] = oid
-        box, late = timeutil.pick_box(self.now, day)
+        box, late = timeutil.pick_box(self.now, day, None, self.rules)
         if late:
             label = timeutil.week_label(box) if box else "the following week"
             plan["actions"].append({"id": "address-late", "type": "defer", "order_id": oid, "address": addr,
@@ -473,7 +477,8 @@ class Case:
             plan["asks"].append("We couldn't tell which item you meant for one part of your message: which item "
                                 "was it?")
         photo = textparse.has_photo(self.text) or t.photo
-        refs = {"missing": "refund", "spoiled": "credit"}
+        old = self.rules == config.RULES_OLD
+        refs = {"missing": "refund", "spoiled": "credit" if old else "refund"}
         units = 0
         for cat in ("missing", "spoiled"):
             if not picked[cat]:
@@ -494,12 +499,16 @@ class Case:
             units += sum(l["count"] for l in plines)
             label = "Missing item" if cat == "missing" else "Spoiled item (photo supplied)"
             plan["actions"].append({
-                "id": refs[cat] + ":" + oid, "type": refs[cat], "order_id": oid, "lines": plines,
+                "id": (refs[cat] if cat == "missing" or old else "refund-spoiled") + ":" + oid, "type": refs[cat], "order_id": oid, "lines": plines,
                 "cents": sum(l["cents"] for l in plines),
                 "reason": "%s: %s (ticket %s)" % (label, ", ".join("%s x%d" % (l["name"], l["count"])
                                                                  for l in plines), t.id)})
         if units > config.AUTO_MAX_UNITS:
             plan["over_limit"] = True
+        if not old:  # R4 (change order): a missing-item refund above EUR 20 needs Aoife's approval in #accounts
+            missing = sum(a["cents"] for a in plan["actions"] if a["id"] == "refund:" + oid)
+            if missing > config.MISSING_APPROVAL_OVER_CENTS:
+                plan["accounts_approval"] = True
 
     @staticmethod
     def _names(lines, picked):

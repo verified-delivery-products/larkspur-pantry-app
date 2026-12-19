@@ -55,9 +55,18 @@ def day_key(value):
     return k if k in config.CUTOFFS else None
 
 
-def cutoff_for(delivery_date, key):
+def cutoffs_for(rules):
+    return config.CUTOFFS_OLD if rules == config.RULES_OLD else config.CUTOFFS
+
+
+def cutoff_for(delivery_date, key, rules=None):
     """Packing cutoff (aware, Irish time) of the box delivered on delivery_date."""
-    wd_name, hhmm = config.CUTOFFS[key].split()
+    table = cutoffs_for(rules)
+    spec = table[key]
+    if key == "thu" and table is config.CUTOFFS and delivery_date - timedelta(days=2) < date.fromisoformat(
+            config.THU_NEW_EFFECTIVE_FROM):
+        spec = config.CUTOFFS_OLD[key]  # a box whose cutoff fell before the change keeps the old cutoff
+    wd_name, hhmm = spec.split()
     idx = DAYS.index(wd_name[:3])
     hh, mm = (int(x) for x in hhmm.split(":"))
     d = delivery_date
@@ -71,7 +80,7 @@ def is_late(now, cutoff):
     return now >= cutoff if config.CUTOFF_MINUTE_IS_LATE else now > cutoff
 
 
-def pick_box(now, key, named_date=None):
+def pick_box(now, key, named_date=None, rules=None):
     """The box a change applies to.
 
     -> (delivery_date, late): late is True when the first candidate box had already closed, so the
@@ -88,7 +97,7 @@ def pick_box(now, key, named_date=None):
         d = named_date - timedelta(days=named_date.weekday()) + timedelta(days=widx)
     late = False
     for _ in range(60):
-        if not is_late(now, cutoff_for(d, key)):
+        if not is_late(now, cutoff_for(d, key, rules)):
             return d, late
         late = True
         d += timedelta(days=7 * config.LATE_APPLIES_TO_WEEKS_LATER)
