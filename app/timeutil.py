@@ -100,7 +100,7 @@ def box_timing(now_local, delivery_day, cutoff, tz):
     """Which box a change received at `now_local` lands in.
 
     Returns dict(late, target_date, target_week, closed_date, cutoff_at) or None if unparseable.
-    `late` is True when the box that has already passed its cutoff is still waiting to be delivered:
+    `late` is True from the cutoff instant itself (boxes close at 18:00) when the box that has already passed its cutoff is still waiting to be delivered:
     the change then applies to the following box (target_*)."""
     cut = _parse_cut(cutoff)
     dd = str(delivery_day or "").lower()[:3]
@@ -113,7 +113,7 @@ def box_timing(now_local, delivery_day, cutoff, tz):
         d = day + timedelta(days=off)
         if d.weekday() == cd:
             c = datetime.combine(d, time(h, m), tzinfo=tz)
-            if c >= now_local:
+            if c > now_local:
                 c_next = c
                 break
     d_next = c_next.date() + timedelta(days=1)
@@ -122,6 +122,6 @@ def box_timing(now_local, delivery_day, cutoff, tz):
     d_prev = d_next - timedelta(days=7)
     c_prev = datetime.combine(c_next.date() - timedelta(days=7), time(h, m), tzinfo=tz)
     end_prev = datetime.combine(d_prev, time(23, 59, 59), tzinfo=tz)
-    late = c_prev < now_local <= end_prev
+    late = c_prev <= now_local <= end_prev
     return {"late": late, "target_date": d_next, "target_week": week_label(d_next),
             "closed_date": d_prev, "cutoff_at": c_next if not late else c_prev}

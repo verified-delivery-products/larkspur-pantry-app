@@ -61,9 +61,21 @@ class TestChanges(Base):
         self.assertEqual(self.w.effects_of("subscription_skip")[0]["week"], "2026-W52")
         self.assertIn("following week", self.replies()[0]["text"])
 
-    def test_cutoff_exact_boundary_is_on_time(self):
+    def test_cutoff_instant_is_closed(self):
         self.send(self.sub_ticket("t1", "skip please"), now="2026-12-13T18:00:00Z")
+        self.assertIn("following week", self.replies()[0]["text"])
+
+    def test_cutoff_one_second_before_is_on_time(self):
+        self.send(self.sub_ticket("t1", "skip please"), now="2026-12-13T17:59:59Z")
         self.assertNotIn("passed", self.replies()[0]["text"])
+
+    def test_thursday_box_skip_after_tuesday_cutoff_goes_to_next_week(self):
+        self.w.subs["sub-302"] = {"customer": "c1", "status": "active", "delivery_day": "thu",
+                                  "allergens": [], "meals": []}
+        t = self.ticket("t9", "Please skip this Thursday's box, subscription sub-302.", order=None)
+        self.send(t, now="2026-12-22T18:00:00Z")
+        self.assertEqual(self.w.effects_of("subscription_skip")[0]["week"], "2026-W53")
+        self.assertIn("31 December", self.replies()[0]["text"])
 
     def test_pause(self):
         self.send(self.sub_ticket("t1", "Can you pause my subscription for 2 weeks?"))
