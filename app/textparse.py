@@ -21,10 +21,10 @@ STOP = {"the", "a", "an", "of", "my", "our", "and", "with", "in", "on", "for", "
 GENERIC = {"meal", "item", "dish", "food", "product", "thing", "something", "ingredient"}
 
 MISSING_RE = re.compile(
-    r"\bmissing\b|\bnot (?:arrive|arrived|come|came|there|included|in (?:the|my|our) box)\b|"
+    r"\bmissing\b|\bnot (?:arrive|arrived|come|came|there|included|packed|in (?:the|my|our) (?:box|bag|delivery|order))\b|"
     r"\b(?:didn'?t|did not|never|haven'?t|have not|hasn'?t|has not|don'?t|do not) "
     r"(?:arrive|come|get|got|receive|received|include|included|find|found|have|see)\b|"
-    r"\bwere?n'?t (?:in|there|included|delivered)\b|\bwas not (?:in|there|included|delivered)\b|"
+    r"\b(?:was|were|is|are)n['’]?t (?:in|there|included|delivered|inside|packed)\b|\bwere?n'?t (?:in|there|included|delivered)\b|\bwas not (?:in|there|included|delivered)\b|"
     r"\bwere not (?:in|there|included|delivered)\b|\bleft out\b|\bforgot(?:ten)?\b|\babsent\b|"
     r"\bnot delivered\b|\bnever (?:arrived|came)\b|\bno [\w ]{1,20} in (?:the|my|our) box\b", re.I)
 SPOILED_RE = re.compile(

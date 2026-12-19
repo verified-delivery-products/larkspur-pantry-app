@@ -637,3 +637,34 @@ class ChangeOrder(Base):
     def test_ticket_with_no_created_time_uses_the_delivery_time(self):
         self.ticket("The yoghurt was spoiled, photo attached.", now=OLD)
         self.assertEqual([x["amount"] for x in self.world.written("payments_issue_credit")], [200])
+
+
+class WasntInBoxPhrasing(Base):
+    def setUp(self):
+        super().setUp()
+        self.world.add_order("o-big2", lines=[{"meal": "Lamb rogan josh", "price": 2001},
+                                              {"meal": "Lentil dal", "price": 1250},
+                                              {"meal": "Chicken tagine", "price": 1250}], total=4501)
+
+    def test_wasnt_in_my_box_over_20_asks_accounts_then_refunds_once(self):
+        r = self.ticket("The Lamb rogan josh wasn't in my box.", order="o-big2")
+        self.assertEqual(r["status"], "deferred")
+        ap = self.world.written("teamchat_request_approval")
+        self.assertEqual([(a["channel"], a["amount"]) for a in ap], [("#accounts", 2001)])
+        self.assertEqual(self.world.written("payments_refund"), [])
+        d = {"approval_id": "appr-1", "subject": "t-1", "decision": "approved"}
+        self.send("approval.decided", d)
+        self.send("approval.decided", d)
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2001])
+
+    def test_wasnt_in_my_box_rejected_refunds_nothing(self):
+        self.ticket("The Lamb rogan josh wasn't in my box.", order="o-big2")
+        self.send("approval.decided", {"approval_id": "appr-1", "subject": "t-1", "decision": "rejected"})
+        self.assertEqual(self.world.written("payments_refund"), [])
+
+    def test_refund_retried_after_outage_not_doubled(self):
+        self.ticket("The Lamb rogan josh wasn't in my box.", order="o-big2")
+        self.world.brownout["payments_refund"] = 1
+        self.send("approval.decided", {"approval_id": "appr-1", "subject": "t-1", "decision": "approved"})
+        self.send("approval.decided", {"approval_id": "appr-1", "subject": "t-1", "decision": "approved"})
+        self.assertEqual([x["amount"] for x in self.world.written("payments_refund")], [2001])
