@@ -10,7 +10,7 @@ from .records import cents, get_lines, match_line, minor_of, price_lines
 from .timeutil import box_timing, get_tz, parse_dt, parse_now, week_label
 from .worldio import Client, pick, sub_record
 
-TERMINAL = ("done", "handed_off", "merged", "approval_rejected")
+TERMINAL = ("done", "handed_off", "merged", "approval_rejected", "awaiting_settlement")
 
 
 class _Refused(Exception):
@@ -284,9 +284,16 @@ class App:
         else:
             amts = P.amounts(text)
             generic_done = False
-            for clause, kind in P.clause_kinds(text):
+            ck = P.clause_kinds(text)
+            sent_of = [si for si, _ in P.clause_list(text)]
+            # (sentence, kind) pairs already covered by a clause that names an order line: a further
+            # clause of the same sentence ("it smelled off") describes that item, it is not a new one
+            matched_at = {(sent_of[i], k) for i, (cl_, k) in enumerate(ck)
+                          if k and match_line(cl_, lines)[0]}
+            for ci, (clause, kind) in enumerate(ck):
                 if kind is None:
                     continue
+                si = sent_of[ci]
                 direct = bool(P.MISSING_RE.search(clause) or P.SPOILED_RE.search(clause))
                 ln, how = match_line(clause, lines)
                 if ln:
@@ -300,7 +307,7 @@ class App:
                     else:
                         payable.append({"kind": kind, "item": ln["name"], "count": cnt, "amount": ln["unit"] * cnt,
                                         "unit": ln["unit"], "qty": ln["qty"]})
-                elif direct and not generic_done:
+                elif direct and not generic_done and (si, kind) not in matched_at:
                     if how == "none" and len(amts) == 1:
                         payable.append({"kind": kind, "item": "item", "count": 1, "amount": cents(amts[0] * 100)})
                         generic_done = True
@@ -646,29 +653,37 @@ class App:
                                 "key": e["key"]})
                     self.store.put("order_refunds", oid, lst)
                 self._save(tid, st)
-        bits = []
-        if ex["refund"]["amount"] > 0:   # not "done" until refund.settled arrives
-            bits.append(f"We've sent a refund of {fmt(ex['refund']['amount'])} to your original card. "
-                        "We'll confirm as soon as it has settled.")
+        done_bits, ask_bits = [], []
         if ex["credit"]["amount"] > 0:
-            bits.append(f"We've added {fmt(ex['credit']['amount'])} of store credit to your account.")
-        if not bits and plan["claims"]:
-            bits.append("We've already looked after those items, so there's nothing more to refund.")
+            done_bits.append(f"We've added {fmt(ex['credit']['amount'])} of store credit to your account.")
+        if not done_bits and not ex["refund"]["amount"] and plan["claims"]:
+            done_bits.append("We've already looked after those items, so there's nothing more to refund.")
         if ex.get("capped"):
-            bits.append("The amount is limited to what remains on the order.")
-        if plan["needs_photo"]:
-            bits.append("For the spoiled " + ", ".join(plan["needs_photo"]) +
-                        ", could you send us a photo? We'll sort out store credit once we have it.")
-        if plan["asks"]:
-            bits.append("Could you tell us " + " and ".join(plan["asks"]) + "?")
-        self._reply(st, tid, "final", "Sorry about that! " + " ".join(bits))
+            done_bits.append("The amount is limited to what remains on the order.")
         waiting = bool(plan["needs_photo"] or plan["asks"])
-        self._set_status(st, tid, "pending" if waiting else "solved")
-        st["status"] = "asked" if waiting else "done"
+        if plan["needs_photo"]:
+            ask_bits.append("For the spoiled " + ", ".join(plan["needs_photo"]) +
+                            ", could you send us a photo? We'll sort out store credit once we have it.")
+        if plan["asks"]:
+            ask_bits.append("Could you tell us " + " and ".join(plan["asks"]) + "?")
+        refunding = ex["refund"]["amount"] > 0
+        if refunding:
+            # a card refund is not "done" until refund.settled arrives: say nothing about it now;
+            # whatever else was done goes into the confirmation
+            st["settle_note"] = " ".join(done_bits)
+        bits = ask_bits if refunding else done_bits + ask_bits
+        if bits:
+            self._reply(st, tid, "final", "Sorry about that! " + " ".join(bits))
+        if not waiting and not refunding:
+            self._set_status(st, tid, "solved")
+        elif waiting:
+            self._set_status(st, tid, "pending")
+        st["status"] = "asked" if waiting else ("awaiting_settlement" if refunding else "done")
         parts = [f"refund {fmt(ex['refund']['amount'])}"] if ex["refund"]["amount"] else []
         parts += [f"credit {fmt(ex['credit']['amount'])}"] if ex["credit"]["amount"] else []
         st["summary"] = ("paid: " + ", ".join(parts) if parts else "nothing to pay") + \
-            ("; asked the customer for more" if waiting else "")
+            ("; asked the customer for more" if waiting else "") + \
+            ("; waiting for the refund to settle" if refunding else "")
         self._save(tid, st)
         return res("handled", st["summary"])
 
@@ -768,12 +783,20 @@ class App:
             if self.store.get("settled", mark):
                 return res("handled", "settlement already confirmed to the customer")
             amt = minor_of(amount, True) if amount else None
+            tst = self.store.get("ticket", str(tid)) or {}
             body = (f"Good news: your refund of {fmt(amt)} has settled to your card." if amt else
                     "Good news: your refund has settled to your card.")
+            if tst.get("settle_note"):
+                body += " " + tst["settle_note"]
             a = self.w.call("helpdesk_reply", {"ticket_id": str(tid), "text": f"{body}\n\n{C.SIGNATURE}",
                                                "idempotency_key": f"settled-reply:{mark}"})
             if not a.ok:
                 self.log("settled_reply_refused", ticket=tid, error=a.error)
+            if tst.get("status") == "awaiting_settlement":
+                self.w.call("helpdesk_set_status", {"ticket_id": str(tid), "status": "solved",
+                                                    "idempotency_key": f"status:{tid}:r{tst.get('round', 0)}:solved"})
+                tst["status"], tst["summary"] = "done", "refund settled and confirmed to the customer"
+                self.store.put("ticket", str(tid), tst)
             self.store.put("settled", mark, True)
             if rec is not None and oid:
                 rec["confirmed"] = True

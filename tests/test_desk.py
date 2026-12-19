@@ -126,6 +126,34 @@ class TestChanges(Base):
 
 
 class TestComplaints(Base):
+    def test_multiple_amounts_in_text_still_reconciled_with_lines(self):
+        self.ticket("t1", "Two meals missing (2 x 10.00), both the veg curry. Order o1, 20.00", _outer_text=True)
+        self.send("t1")
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 2000)
+        self.assertEqual(self.replies(), [])
+
+    def test_extra_description_clause_does_not_trigger_which_item(self):
+        self.send(self.ticket("t1", "The fish pie was missing and the yoghurt arrived spoiled, it smelled off. "
+                                    "Photo attached."))
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 1250)
+        self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
+        self.assertEqual(len(self.replies()), 1)
+        self.assertNotIn("which item", self.replies()[0]["text"])
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_credit_only_replies_and_solves_at_once(self):
+        self.send(self.ticket("t1", "The yoghurt was spoiled, sour smell. Photo attached."))
+        self.assertEqual(len(self.replies()), 1)
+        self.assertNotIn("which item", self.replies()[0]["text"])
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
+    def test_resent_ticket_while_awaiting_settlement_repeats_nothing(self):
+        self.send(self.ticket("t1", "The fish was missing"))
+        n = len(self.w.effects)
+        self.send("t1")
+        self.assertEqual(len(self.w.effects), n)
+
     def test_missing_item_refunded_to_card_at_meal_price(self):
         r = self.send(self.ticket("t1", "The fish was missing from my box"))
         self.assertEqual(r["status"], "handled")
@@ -134,8 +162,12 @@ class TestComplaints(Base):
         self.assertEqual(ref[0]["amount"], 1250)
         self.assertIsInstance(ref[0]["amount"], int)
         self.assertEqual(ref[0]["idempotency_key"], "refund:o1:t1:r0")
+        self.assertEqual(self.replies(), [])    # nothing is promised before the refund settles
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
+        self.assertEqual(len(self.replies()), 1)
         self.assertTrue(self.replies()[0]["text"].endswith("The Larkspur Pantry team"))
-        self.assertNotIn("Good news", self.replies()[0]["text"])
+        self.assertIn("settled", self.replies()[0]["text"])
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
 
     def test_two_meals_counted(self):
         self.send(self.ticket("t1", "Two veg curry were missing"))
@@ -163,7 +195,10 @@ class TestComplaints(Base):
         self.send(self.ticket("t1", "Bread missing and yoghurt spoiled, photo attached"))
         self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 300)
         self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
+        self.assertEqual(self.replies(), [])
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=300)
         self.assertEqual(len(self.replies()), 1)
+        self.assertIn("store credit", self.replies()[0]["text"])
 
     def test_whole_box_demand_but_one_meal_missing(self):
         self.send(self.ticket("t1", "Refund the whole box, a fish pie was missing"))
@@ -267,6 +302,17 @@ class TestComplaints(Base):
 
 
 class TestApprovals(Base):
+    def test_approved_refund_pays_once_and_confirms_only_after_settlement(self):
+        self.big_order()
+        self.send(self.ticket("t1", "Nothing arrived at all - the whole box is missing. Order o1, 400.00"))
+        for _ in range(2):    # duplicate decision webhook
+            self.hook("approval.decided", approval_id="ap-1", status="approved")
+        self.assertEqual(len(self.w.effects_of("payments_refund")), 1)
+        self.assertEqual(self.replies(), [])
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=40000)
+        self.assertEqual(len(self.replies()), 1)
+        self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
+
     def big_order(self, total=40000):
         self.w.orders["o1"].update(total=total)
         self.w.payments["o1"].update(paid=total, remaining=total)
@@ -353,10 +399,11 @@ class TestFaults(Base):
 
     def test_outage_elsewhere_propagates_and_retry_is_safe(self):
         t = self.ticket("t1", "The fish was missing")
+        self.send(t)
         self.w.faults["helpdesk_reply"] = [RuntimeError("timeout talking to helpdesk")]
         with self.assertRaises(RuntimeError):
-            self.send(t)
-        self.send(t)
+            self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
         self.assertEqual(len(self.w.effects_of("payments_refund")), 1)
         self.assertEqual(len(self.replies()), 1)
 
