@@ -272,6 +272,18 @@ class Cutoffs(Base):
         self.ticket("skip my box please", now="2026-12-24T18:00:00Z")   # Thu 18:00: Saturday box closed
         self.assertEqual(self.skip_week(), "2026-W53")
 
+    def test_subscription_id_named_in_text_is_used_and_unknown_ids_are_not_fatal(self):
+        self.world.subs.clear()
+        self.world.add_sub("S-1001", customer="cust-1")
+        self.world.raise_404 = True
+        self.ticket("Please skip Tuesday's box. Subscription S-1001.")
+        self.assertEqual(self.world.written("subscription_skip")[-1]["subscription_id"], "S-1001")
+        self.assertIn("The Larkspur Pantry team", self.last_reply())
+        self.ticket("Please cancel my subscription S-1001, I'm moving abroad.", tid="t-2")
+        self.assertEqual(self.world.written("subscription_cancel")[-1]["subscription_id"], "S-1001")
+        self.ticket("Please pause my subscription S-1001 until the week of 11 January.", tid="t-3")
+        self.assertEqual(self.world.written("subscription_pause")[-1]["subscription_id"], "S-1001")
+
     def test_named_week_is_skipped_not_the_next_box(self):
         self.ticket("Please skip the week of January 11th.")
         self.assertEqual(self.skip_week(), "2027-W02")

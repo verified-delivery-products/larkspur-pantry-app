@@ -129,6 +129,8 @@ class FakeWorld:
 
     def t_orders_get_subscription(self, a):
         s = self.subs.get(a["subscription_id"])
+        if s is None and getattr(self, "raise_404", False):
+            raise RuntimeError("404 not found: orders_get_subscription %s" % a)
         return env("orders_get_subscription", {"subscription": dict(s)} if s else {"error": "subscription_unknown"},
                    "ok" if s else "error")
 

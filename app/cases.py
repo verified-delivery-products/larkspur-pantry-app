@@ -4,10 +4,14 @@ from decimal import Decimal
 import re
 
 from . import config, textparse, timeutil
+from .worldio import OUTAGE_WORDS
 from .records import Order, Subscription, Ticket, cents, norm
 from .replies import money
 
 _UNSET = object()
+
+
+_SUB_RE = re.compile(r"\b(?:sub(?:scription)?[\s:#-]*(?:id)?[\s:#-]*)?(S-\d+)\b", re.I)
 
 
 class Case:
@@ -53,6 +57,9 @@ class Case:
     def sub_id(self):
         sid = self.t.sub_id or (self.payload.get("subscription_id") and str(self.payload["subscription_id"]))
         if not sid:
+            m = _SUB_RE.search(self.t.text or "")
+            sid = m.group(1) if m else None
+        if not sid:
             order = self.order() if self.order_id() else None
             sid = order.sub_id if order else None
         return sid
@@ -65,7 +72,13 @@ class Case:
                 if not sid or sid in tried:
                     continue
                 tried.append(sid)
-                ans = self.app.w("orders_get_subscription", {"subscription_id": sid})
+                try:
+                    ans = self.app.w("orders_get_subscription", {"subscription_id": sid})
+                except Exception as e:  # a plain "not found" is an answer, an outage is not
+                    msg = str(e).lower()
+                    if any(w in msg for w in OUTAGE_WORDS) or not ("404" in msg or "not found" in msg):
+                        raise
+                    continue
                 if ans.ok:
                     sub = Subscription(ans.response)
                     if sub.customer and self.t.customer and sub.customer != self.t.customer:
