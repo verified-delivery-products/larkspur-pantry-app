@@ -34,19 +34,22 @@
  "requirements": [
   {
    "id": "REQ-01",
-   "text": "Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 18:00, Saturday boxes close Thursday 18:00. Read them from kitchen_get_cutoffs rather than hard-coding. A skip, pause, cancel, swap or address change received after the cutoff applies to the following week's box, and the customer is told so. The 'Changing your box' policy page (48 hours before delivery day) is out of date; the cutoff rule wins.",
+   "text": "Packing cutoffs are in Irish time (Europe/Dublin): Tuesday boxes close Sunday 18:00, Thursday boxes close Tuesday 12:00 (changed from Tuesday 18:00, effective 2026-03-10), Saturday boxes close Thursday 18:00. Read them from kitchen_get_cutoffs rather than hard-coding. A skip, pause, cancel, swap or address change received after the cutoff applies to the following week's box, and the customer is told so. The 'Changing your box' policy page (48 hours before delivery day) is out of date; the cutoff rule wins.",
    "params": {
     "tz": "Europe/Dublin",
     "tue": "sun 18:00",
-    "thu": "tue 18:00",
+    "thu": "tue 12:00",
     "sat": "thu 18:00",
     "stale_page_hours": 48
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "declan",
     "question": 6
-   },
-   "default": false
+   }
   },
   {
    "id": "REQ-02",
@@ -74,45 +77,61 @@
   },
   {
    "id": "REQ-04",
-   "text": "Missing items are refunded to the original card at the meal's price.",
+   "text": "Missing items are refunded to the original card at the meal's price. From 2026-03-10, a missing-item refund over \u20ac20.00 needs Aoife's approval in #accounts before any money moves (request via teamchat_request_approval, wait for the approval.decided webhook, pay only if approved). A missing-item refund of \u20ac20.00 or less needs no approval.",
    "params": {
     "method": "card refund",
-    "amount": "meal price"
+    "amount": "meal price",
+    "approval_threshold_minor": 2000,
+    "currency": "EUR",
+    "channel": "#accounts",
+    "approver": "Aoife",
+    "inclusive": false
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "aoife",
     "question": 11
-   },
-   "default": false
+   }
   },
   {
    "id": "REQ-05",
-   "text": "Spoiled items get store credit (not cash) for the meal's price, and only when the customer supplied a photo. Without a photo, ask the customer for one and move no money.",
+   "text": "Spoiled items are refunded to the original card (no longer store credit) at the meal's price, and only when the customer supplied a photo. Without a photo, ask the customer for one and move no money. The \u20ac300 approval rule applies to these refunds.",
    "params": {
-    "method": "store credit",
+    "method": "card refund",
+    "amount": "meal price",
     "evidence": "photo required"
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "aoife",
     "question": 11
-   },
-   "default": false
+   }
   },
   {
    "id": "REQ-06",
-   "text": "A refund of \u20ac300.00 or more needs Aoife's approval in #accounts before any money moves. Request via teamchat_request_approval, wait for the approval.decided webhook, and pay only if approved. Below \u20ac300.00 (e.g. \u20ac299.99) no approval is needed. Dedupe repeated decision webhooks (duplicate_decisions fault) so money moves once.",
+   "text": "Refunds of \u20ac300.00 or more need Aoife's approval in #accounts before any money moves. Request via teamchat_request_approval, wait for the approval.decided webhook, and pay only if approved. Below \u20ac300.00 (e.g. \u20ac299.99) no approval is needed, except missing-item refunds, which need Aoife's approval when over \u20ac20.00 (see REQ-04). Dedupe repeated decision webhooks (duplicate_decisions fault) so money moves once.",
    "params": {
     "threshold_minor": 30000,
     "currency": "EUR",
     "channel": "#accounts",
     "approver": "Aoife",
-    "inclusive": true
+    "inclusive": true,
+    "missing_item_threshold_minor": 2000
    },
    "source": {
+    "change_order": "larkspur-change-1"
+   },
+   "default": false,
+   "based_on": {
     "persona_id": "aoife",
     "question": 13
-   },
-   "default": false
+   }
   },
   {
    "id": "REQ-07",
@@ -167,16 +186,19 @@
   },
   {
    "id": "REQ-11",
-   "text": "Missing-item claims need no proof beyond the ticket text (only spoiled needs a photo). Whole-box-missing: refund the order total to card, subject to the \u20ac300 approval rule.",
+   "text": "Missing-item claims need no proof beyond the ticket text (only spoiled needs a photo). Whole-box-missing: refund the order total to card, subject to Aoife's approval in #accounts since it is over \u20ac20.00 (and the \u20ac300 rule).",
    "params": {
     "proof": "none"
    },
    "source": {
-    "persona_id": "aoife",
-    "question": 11
+    "change_order": "larkspur-change-1"
    },
    "default": true,
-   "reason": "Not explicitly stated for whole box; derived from the per-meal rule."
+   "reason": "Not explicitly stated for whole box; derived from the per-meal rule.; the change order larkspur-change-1 changed the stated part only",
+   "based_on": {
+    "persona_id": "aoife",
+    "question": 11
+   }
   },
   {
    "id": "REQ-12",
@@ -1126,5 +1148,20 @@
   "questions": 56,
   "answered": 56
  },
- "changes": []
+ "changes": [
+  {
+   "order_id": "larkspur-change-1",
+   "text": "Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+   "changed": [
+    "REQ-01",
+    "REQ-04",
+    "REQ-05",
+    "REQ-06",
+    "REQ-11"
+   ],
+   "clarifications": [],
+   "unconfirmed": [],
+   "at": 1797705266.2056468
+  }
+ ]
 }

@@ -6,6 +6,7 @@ from app.worldio import unwrap
 from fakes import FakeStore, FakeWorld
 
 LATE_NOW = "2026-12-14T10:00:00Z"      # Monday: Sunday 18:00 cutoff for Tuesday boxes has passed
+BEFORE = "2026-03-09T10:00:00Z"        # before the change order (2026-03-10T13:00Z)
 EARLY_NOW = "2026-12-16T10:00:00Z"     # Wednesday: next Tuesday's box is still open
 
 
@@ -77,6 +78,21 @@ class TestChanges(Base):
         self.assertEqual(self.w.effects_of("subscription_skip")[0]["week"], "2026-W53")
         self.assertIn("31 December", self.replies()[0]["text"])
 
+    def _thu_skip(self, now):
+        self.w.subs["sub-302"] = {"customer": "c1", "status": "active", "delivery_day": "thu",
+                                  "allergens": [], "meals": []}
+        self.send(self.ticket("t9", "Please skip this Thursday's box, subscription sub-302.", order=None), now=now)
+        return self.w.effects_of("subscription_skip")[0]["week"]
+
+    def test_thursday_cutoff_is_tuesday_noon_after_change(self):
+        self.assertEqual(self._thu_skip("2026-12-22T12:00:00Z"), "2026-W53")      # at the cutoff: next week
+
+    def test_thursday_cutoff_just_before_noon_is_on_time(self):
+        self.assertEqual(self._thu_skip("2026-12-22T11:59:00Z"), "2026-W52")
+
+    def test_thursday_cutoff_before_change_is_still_tuesday_18(self):
+        self.assertEqual(self._thu_skip("2026-03-03T13:00:00Z"), "2026-W10")      # Tue 13:00, old cutoff 18:00
+
     def test_pause(self):
         self.send(self.sub_ticket("t1", "Can you pause my subscription for 2 weeks?"))
         self.assertEqual(self.w.effects_of("subscription_pause")[0]["until_week"], "2027-W01")
@@ -147,15 +163,15 @@ class TestComplaints(Base):
     def test_extra_description_clause_does_not_trigger_which_item(self):
         self.send(self.ticket("t1", "The fish pie was missing and the yoghurt arrived spoiled, it smelled off. "
                                     "Photo attached."))
-        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 1250)
-        self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
-        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1250)
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 1500)   # one card refund, both items
+        self.assertEqual(self.w.effects_of("payments_issue_credit"), [])
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=1500)
         self.assertEqual(len(self.replies()), 1)
         self.assertNotIn("which item", self.replies()[0]["text"])
         self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
 
-    def test_credit_only_replies_and_solves_at_once(self):
-        self.send(self.ticket("t1", "The yoghurt was spoiled, sour smell. Photo attached."))
+    def test_old_credit_only_replies_and_solves_at_once(self):
+        self.send(self.ticket("t1", "The yoghurt was spoiled, sour smell. Photo attached."), now=BEFORE)
         self.assertEqual(len(self.replies()), 1)
         self.assertNotIn("which item", self.replies()[0]["text"])
         self.assertEqual(self.w.effects_of("helpdesk_set_status")[-1]["status"], "solved")
@@ -189,10 +205,57 @@ class TestComplaints(Base):
         self.send(self.ticket("t1", "5 fish pie missing"))
         self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 1250)
 
-    def test_spoiled_with_photo_gets_credit_not_cash(self):
+    def test_spoiled_with_photo_refunded_to_card_after_change(self):
         self.send(self.ticket("t1", "The yoghurt was spoiled, photo attached"))
+        self.assertEqual(self.w.effects_of("payments_issue_credit"), [])
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 250)
+        self.assertEqual(self.replies(), [])      # nothing promised until settlement
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=250)
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_spoiled_with_photo_before_change_is_store_credit(self):
+        self.send(self.ticket("t1", "The yoghurt was spoiled, photo attached"), now=BEFORE)
         self.assertEqual(self.w.effects_of("payments_refund"), [])
         self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
+
+    def test_old_ticket_followup_after_change_keeps_old_rule(self):
+        self.send(self.ticket("t1", "The yoghurt was spoiled"), now=BEFORE)
+        self.assertIn("store credit", self.replies()[0]["text"])
+        self.w.tickets["t1"]["text"] = "The yoghurt was spoiled, photo attached"
+        self.send("t1", now=EARLY_NOW)
+        self.assertEqual(self.w.effects_of("payments_refund"), [])
+        self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
+
+    def test_missing_over_20_needs_aoife_but_exactly_20_does_not(self):
+        self.w.orders["o1"]["lines"] = [{"name": "stew", "qty": 1, "price": "20.00"},
+                                        {"name": "roast", "qty": 1, "price": "20.01"}]
+        self.assertEqual(self.send(self.ticket("t1", "The stew was missing"))["status"], "handled")
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 2000)
+        self.assertEqual(self.w.effects_of("teamchat_request_approval"), [])
+        self.w.orders["o2"] = dict(self.w.orders["o1"])
+        self.w.payments["o2"] = dict(self.w.payments["o1"])
+        r = self.send(self.ticket("t2", "The roast was missing", order="o2"))
+        self.assertEqual(r["status"], "deferred")
+        self.assertEqual(len(self.w.effects_of("payments_refund")), 1)
+        req = self.w.effects_of("teamchat_request_approval")
+        self.assertEqual((req[0]["channel"], req[0]["amount"]), ("#accounts", 2001))
+        aid = next(k for k, v in self.w.approvals.items() if v["subject"] == "t2")
+        for _ in range(2):
+            self.hook("approval.decided", approval_id=aid, subject="t2", decision="approved")
+        self.assertEqual([a["amount"] for a in self.w.effects_of("payments_refund")], [2000, 2001])
+
+    def test_missing_over_20_before_change_needs_no_approval(self):
+        self.send(self.ticket("t1", "Two veg curry were missing, 20.01"), now=BEFORE)
+        self.w.effects.clear()
+        self.w.orders["o1"]["lines"] = [{"name": "roast", "qty": 1, "price": "25.00"}]
+        self.send(self.ticket("t2", "The roast was missing", order="o1"), now=BEFORE)
+        self.assertEqual(self.w.effects_of("teamchat_request_approval"), [])
+
+    def test_missing_over_20_rejected_moves_nothing(self):
+        self.w.orders["o1"]["lines"] = [{"name": "roast", "qty": 1, "price": "25.00"}]
+        self.send(self.ticket("t1", "The roast was missing"))
+        self.hook("approval.decided", approval_id="ap-1", subject="t1", decision="denied")
+        self.assertEqual(self.w.effects_of("payments_refund"), [])
 
     def test_spoiled_without_photo_asks_and_moves_no_money(self):
         for text in ("The yoghurt was spoiled", "The yoghurt was spoiled, no photo"):
@@ -205,11 +268,17 @@ class TestComplaints(Base):
 
     def test_two_problems_paid_together_each_by_own_rule(self):
         self.send(self.ticket("t1", "Bread missing and yoghurt spoiled, photo attached"))
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 550)
+        self.assertEqual(self.w.effects_of("payments_issue_credit"), [])
+        self.assertEqual(self.replies(), [])
+        self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=550)
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_two_problems_before_change_each_by_own_rule(self):
+        self.send(self.ticket("t1", "Bread missing and yoghurt spoiled, photo attached"), now=BEFORE)
         self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 300)
         self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
-        self.assertEqual(self.replies(), [])
         self.hook("refund.settled", order_id="o1", refund_id="rf-1", amount=300)
-        self.assertEqual(len(self.replies()), 1)
         self.assertIn("store credit", self.replies()[0]["text"])
 
     def test_whole_box_demand_but_one_meal_missing(self):
@@ -303,7 +372,7 @@ class TestComplaints(Base):
     def test_photo_sent_in_second_ticket_completes_first(self):
         self.send(self.ticket("t1", "The yoghurt was spoiled"))
         self.send(self.ticket("t2", "Here is the photo of the spoiled yoghurt, photo attached"))
-        self.assertEqual(self.w.effects_of("payments_issue_credit")[0]["amount"], 250)
+        self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 250)
         self.assertEqual(self.replies("t2"), [])
 
     def test_unknown_order_asks_customer(self):
@@ -347,10 +416,10 @@ class TestApprovals(Base):
         self.w.orders["o1"]["lines"] = [{"name": "feast", "qty": 1, "price": "300.00"},
                                         {"name": "banquet", "qty": 1, "price": "299.99"}]
         self.big_order(60000)
-        self.assertEqual(self.send(self.ticket("t1", "The feast was missing"))["status"], "deferred")
+        self.assertEqual(self.send(self.ticket("t1", "The feast was spoiled, photo attached"))["status"], "deferred")
         self.w.orders["o2"] = dict(self.w.orders["o1"])
         self.w.payments["o2"] = dict(self.w.payments["o1"])
-        r = self.send(self.ticket("t3", "The banquet was missing", order="o2"))
+        r = self.send(self.ticket("t3", "The banquet was spoiled, photo attached", order="o2"))
         self.assertEqual(r["status"], "handled")
         self.assertEqual(self.w.effects_of("payments_refund")[0]["amount"], 29999)
 

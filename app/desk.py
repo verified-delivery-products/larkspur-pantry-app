@@ -13,6 +13,13 @@ from .worldio import Client, pick, sub_record
 TERMINAL = ("done", "handed_off", "merged", "approval_rejected", "awaiting_settlement")
 
 
+_CHANGE_AT = parse_now(C.CHANGE_AT)
+
+
+def _cutoffs(rules):
+    return C.CUTOFFS_V1 if rules == "v1" else C.CUTOFFS_V2
+
+
 class _Refused(Exception):
     pass
 
@@ -204,11 +211,16 @@ class App:
             if not ctx["sub_id"]:
                 ctx["sub_id"] = P.sub_id_in(text)
             h = hashlib.sha256(text.encode()).hexdigest()[:16]
+            if st:
+                rules = st.get("rules") or "v1"          # records older than the change keep the old rules
+            else:
+                rules = "v1" if (now is not None and now < _CHANGE_AT) else "v2"
             if st and st["hash"] == h:
                 if st["status"] == "asked":      # re-sent message: do not ask again
                     return res("handled", st["summary"])
             else:                                # new message (or a customer's follow-up on this ticket)
                 st = self._new_state(h, ctx, st)
+            st["rules"] = rules
             st["ctx"].update({k: v for k, v in ctx.items() if v not in (None, "")})
             self._save(tid, st)
             if st.get("plan") and st["status"] in ("payment_failed", "in_progress"):
@@ -346,7 +358,9 @@ class App:
         if payable:
             if ctx["office"]:
                 approvals.append({"role": "office", "channel": C.OFFICE_CHANNEL, "approver": C.OFFICE_APPROVER})
-            if money >= C.APPROVAL_THRESHOLD_MINOR:   # credits count too
+            v2 = st.get("rules") == "v2"
+            missing_money = min(rt, total) if total else rt
+            if money >= C.APPROVAL_THRESHOLD_MINOR or (v2 and missing_money > C.MISSING_APPROVAL_MINOR):
                 approvals.append({"role": "accounts", "channel": C.ACCOUNTS_CHANNEL, "approver": C.ACCOUNTS_APPROVER})
             for ap in approvals:
                 ap.update(amount=money, approval_id=None, decision=None, requested=False)
@@ -358,14 +372,18 @@ class App:
             return self._ask_complaint(st, tid)
         return self._run_plan(st, tid, now)
 
+    @staticmethod
+    def _photo_tail(st):
+        return "We'll sort out your refund" if st.get("rules") == "v2" else "We'll sort out store credit"
+
     def _ask_complaint(self, st, tid):
         plan = st["plan"]
         bits = []
         if plan["asks"]:
             bits.append("could you tell us " + " and ".join(plan["asks"]) + "?")
         if plan["needs_photo"]:
-            bits.append("for the spoiled " + ", ".join(plan["needs_photo"]) + ", could you send us a photo? "
-                        "We'll sort out store credit as soon as we have it.")
+            bits.append("for the spoiled " + ", ".join(plan["needs_photo"]) + ", could you send us a photo? " +
+                        self._photo_tail(st) + " as soon as we have it.")
         body = "Sorry about that! To help us put it right, " + " Also, ".join(bits)
         what = plan["asks"] + (["photo of spoiled items"] if plan["needs_photo"] else [])
         return self._ask(st, tid, body, "; ".join(what))
@@ -450,7 +468,7 @@ class App:
         if now is None or not day:
             return self._handoff(st, tid, "delivery day or world clock unavailable")
         dd = str(day).lower()[:3]
-        cutoff = C.CUTOFFS.get(dd)
+        cutoff = _cutoffs(st.get("rules")).get(dd)
         if not cutoff:
             k = self.w.call("kitchen_get_cutoffs", {})
             cutoff = (pick(k.data, k.data, ["cutoffs"]) or {}).get(dd) if k.ok else None
@@ -612,9 +630,10 @@ class App:
                 if rem is None:
                     return self._fail_payment(st, tid, "order balance unreadable")
                 paid_items = self.store.get("paid_items", oid, {})
+                v2 = st.get("rules") == "v2"
                 ex = {"refund": {"amount": 0, "items": {}}, "credit": {"amount": 0, "items": {}}}
                 for c in plan["claims"]:
-                    side = "refund" if c["kind"] == "missing" else "credit"
+                    side = "refund" if (c["kind"] == "missing" or v2) else "credit"
                     if c["item"] in ("whole box", "item"):
                         amt, cnt = c["amount"], 1
                     else:   # one order is never paid twice for the same item
@@ -625,6 +644,7 @@ class App:
                         continue
                     ex[side]["amount"] += amt
                     ex[side]["items"][c["item"]] = ex[side]["items"].get(c["item"], 0) + cnt
+                    ex[side].setdefault("claims", []).append([c["kind"], c["item"], cnt])
                 ex["refund"]["amount"] = min(ex["refund"]["amount"], max(rem, 0))
                 ex["credit"]["amount"] = min(ex["credit"]["amount"], max(rem - ex["refund"]["amount"], 0))
                 ex["capped"] = (ex["refund"]["amount"] + ex["credit"]["amount"]) < \
@@ -640,7 +660,7 @@ class App:
                     continue
                 r = self._pay_call(tool, {
                     "order_id": oid, "amount": int(e["amount"]),
-                    "reason": f"{'Missing' if side == 'refund' else 'Spoiled'} items, ticket {tid}",
+                    "reason": f"{'Missing/spoiled' if st.get('rules') == 'v2' and any(k == 'spoiled' for k, _, _ in e.get('claims', [])) else ('Missing' if side == 'refund' else 'Spoiled')} items, ticket {tid}",
                     "idempotency_key": e["key"]})
                 if r is None:
                     return self._fail_payment(st, tid, f"payments is down; {side} of {fmt(e['amount'])} not made")
@@ -648,9 +668,10 @@ class App:
                     return self._fail_payment(st, tid, f"{side} refused: {r.error}")
                 st["steps"][f"pay:{side}"] = True
                 paid_items = self.store.get("paid_items", oid, {})
-                for item, n in e["items"].items():
+                for kind, item, n in e.get("claims") or [
+                        ["missing" if side == "refund" else "spoiled", i, n] for i, n in e["items"].items()]:
                     paid_items[item] = paid_items.get(item, 0) + n
-                    k = f"{'missing' if side == 'refund' else 'spoiled'}:{item}"
+                    k = f"{kind}:{item}"
                     st["paid_claims"][k] = st["paid_claims"].get(k, 0) + n
                 self.store.put("paid_items", oid, paid_items)
                 if side == "refund":
@@ -670,7 +691,7 @@ class App:
         waiting = bool(plan["needs_photo"] or plan["asks"])
         if plan["needs_photo"]:
             ask_bits.append("For the spoiled " + ", ".join(plan["needs_photo"]) +
-                            ", could you send us a photo? We'll sort out store credit once we have it.")
+                            ", could you send us a photo? " + self._photo_tail(st) + " once we have it.")
         if plan["asks"]:
             ask_bits.append("Could you tell us " + " and ".join(plan["asks"]) + "?")
         refunding = ex["refund"]["amount"] > 0
@@ -822,7 +843,7 @@ class App:
             if self.store.get("report", week):
                 return res("handled", f"packing report for {week} already filed")
             days = {}
-            known = dict(C.CUTOFFS)
+            known = dict(_cutoffs("v1" if (now is not None and now < _CHANGE_AT) else "v2"))
             k = self.w.call("kitchen_get_cutoffs", {})
             if k.ok:
                 known.update({str(d).lower()[:3]: c for d, c in (pick(k.data, k.data, ["cutoffs"]) or {}).items()})
