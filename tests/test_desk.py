@@ -127,9 +127,33 @@ class TestChanges(Base):
     def test_address_late_not_applied_to_current_box(self):
         self.w.orders["o1"]["subscription_id"] = "s1"
         self.send(self.ticket("t1", "Please change my address to 5 Elm Street, Cork."), now=LATE_NOW)
-        self.assertEqual(self.w.effects_of("orders_update_address"), [])
+        self.assertEqual(self.w.effects_of("orders_update_address"), [])   # no following-week order exists
         self.assertIn("following week", self.replies()[0]["text"])
         self.assertTrue(self.w.effects_of("teamchat_post"))
+
+    def test_address_late_goes_on_following_weeks_order(self):
+        self.w.orders["o1"]["subscription_id"] = "s1"
+        self.w.orders["o1"]["delivered_at"] = "2026-12-15T12:00"
+        self.w.orders["o2"] = dict(self.w.orders["o1"], delivered_at="2026-12-22T12:00")
+        t = self.ticket("t1", "Please change my delivery address to 12 Harbour Road, Howth, Dublin 13 "
+                              "for this week's box.")
+        self.send(t, now=LATE_NOW)
+        self.send(t, now=LATE_NOW)
+        self.assertEqual(len(self.w.effects_of("orders_update_address")), 1)
+        self.assertEqual(self.w.effects_of("orders_update_address")[0]["order_id"], "o2")
+        self.assertEqual(self.w.effects_of("orders_update_address")[0]["address"],
+                         "12 Harbour Road, Howth, Dublin 13")
+        self.assertIn("following week", self.replies()[0]["text"])
+
+    def test_office_deliver_to_our_new_office(self):
+        self.w.orders["o1"]["customer"] = "office-x"
+        self.w.orders["o1"]["delivered_at"] = "2026-12-15T12:00"
+        t = self.ticket("t1", "Please deliver this week's office box to our new office: 40 Baggot Street, Dublin 2.",
+                        customer="office-x")
+        self.assertEqual(self.send(t)["status"], "deferred")
+        self.assertEqual(self.w.effects_of("teamchat_request_approval")[0]["channel"], "#office-orders")
+        self.hook("approval.decided", approval_id="ap-1", subject="t1", decision="approved", status="approved")
+        self.assertEqual(self.w.effects_of("orders_update_address")[0]["address"], "40 Baggot Street, Dublin 2")
 
     def test_cancel_goes_to_a_person(self):
         r = self.send(self.sub_ticket("t1", "Cancel my subscription"))

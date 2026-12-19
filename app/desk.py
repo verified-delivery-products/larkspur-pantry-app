@@ -522,12 +522,41 @@ class App:
                                    f"(delivered {tdate:%A %d %B}).{late_note}"))
         # these tools cannot be dated: a late swap/address is recorded and a person applies it to the next box
         plan["pending"] = bool(late and act in ("swap", "address"))
+        if late and act == "address":
+            nxt = self._following_order(ctx.get("customer"), tdate, oid)
+            if nxt:
+                # the following week's box exists as its own order: the address goes onto that one
+                plan["pending"] = False
+                plan["args"] = {"order_id": nxt, "address": address}
+                plan["key"] = f"address:{nxt}:{P.slug(address)}:{tweek}"
         if ctx["office"]:
             plan["approvals"].append({"role": "office", "channel": C.OFFICE_CHANNEL, "approver": C.OFFICE_APPROVER,
                                       "amount": 0, "approval_id": None, "decision": None, "requested": False})
         st["plan"] = plan
         self._save(tid, st)
         return self._run_plan(st, tid, now)
+
+    def _following_order(self, customer, tdate, current_oid):
+        """Id of the customer's order due for delivery on `tdate` (the following week's box), if the world has one."""
+        if not customer:
+            return None
+        r = self.w.call("orders_search", {"customer": str(customer)})
+        if not r.ok:
+            return None
+        ids = pick(r.data, r.data, ["order_ids", "orders", "ids", "value"]) or []
+        for i in ids if isinstance(ids, list) else []:
+            i = str(i.get("id") if isinstance(i, dict) else i)
+            if i == str(current_oid):
+                continue
+            o = self.w.call("orders_get", {"order_id": i})
+            if not o.ok:
+                continue
+            rec = sub_record(o.data, "order")
+            otz = get_tz(str(pick(rec, o.data, ["tz", "timezone"]) or C.TZ))
+            dv = parse_dt(pick(rec, o.data, ["delivered_at", "delivery_date"]), otz)
+            if dv and dv.astimezone(otz).date() == tdate:
+                return i
+        return None
 
     @staticmethod
     def _pause_until(pz, tdate, now):

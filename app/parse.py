@@ -41,7 +41,7 @@ ACTION_RES = {
     "address": re.compile(r"address|\bmov(?:e|ed|ing) (?:house|to)\b|deliver(?:ed)? (?:it |them |the box )?to\b|"
                           r"\bdeliver\w*\b[^.!?;]{0,60}?\bto\s+\d|"
                           r"\b(?:send|ship|post|bring|redirect)\b[^.!?;]{0,80}?\bto\s+\d|\bwe(?:'ve| have) moved\b|"
-                          r"\bmoved (?:house|home)\b", re.I),
+                          r"\bmoved (?:house|home)\b|\bnew (?:office|home|house|flat|apartment|place|location)\b", re.I),
 }
 
 _MONEY_RES = [
@@ -163,8 +163,13 @@ def clean_tail(s):
     return s.strip(" .,!;:\n\t\"'")
 
 
+_ADDR_TAIL = re.compile(r"\s+(?:for|from|starting|beginning|effective|on)\s+(?:(?:this|next|the|my|our|every|each|all)\b.*|"
+                        r"(?:today|tomorrow|now|good|thursday|tuesday|saturday)\b.*)$", re.I)
+
+
 def extract_address(text):
-    pats = [r"(?:new|correct|different)?\s*address\s*(?:is|to|:|=|should be|will be)\s*[:\-]?\s*(.+)",
+    pats = [r"\b(?:new|different|correct)\s+(?:office|home|place|house|flat|apartment|location|address)\s*(?:is|to|:|=|-)\s*[:\-]?\s*(.+)",
+            r"(?:new|correct|different)?\s*address\s*(?:is|to|:|=|should be|will be)\s*[:\-]?\s*(.+)",
             r"\bmov(?:e|ed|ing)\s+(?:house\s+)?to\s+(.+)",
             r"\bdeliver(?:ed)?\s+(?:it\s+|them\s+|the box\s+|my box\s+)?to\s+(.+)",
             r"\bdeliver\w*\b[^.!?;\n]{0,60}?\bto\s+(\d.+)",
@@ -175,6 +180,7 @@ def extract_address(text):
         if m:
             cand = re.split(r"(?<=[a-z0-9])\.(?:\s|$)|\n|[!?]", m.group(1))[0]
             cand = clean_tail(cand)
+            cand = _ADDR_TAIL.sub("", cand).strip(" .,!;:\"'")
             if len(cand) >= 6 and (re.search(r"\d", cand) or "," in cand) and len(cand.split()) >= 2:
                 return cand
     return None

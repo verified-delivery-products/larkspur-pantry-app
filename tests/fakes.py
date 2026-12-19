@@ -89,6 +89,9 @@ class FakeWorld:
         o = self.orders.get(a["order_id"])
         return ("ok", {"order": o}) if o else ("error", {"error": "order_unknown"})
 
+    def t_orders_search(self, a):
+        return "ok", {"order_ids": [i for i, o in self.orders.items() if o.get("customer") == a["customer"]]}
+
     def t_orders_get_subscription(self, a):
         s = self.subs.get(a["subscription_id"])
         return ("ok", {"subscription": s}) if s else ("error", {"error": "subscription_unknown"})
